@@ -2,6 +2,14 @@
 
 This is the user-authorized recurring engineering queue for the private `dharmeshprataps/reel-studio` repository. The coordinator owns board/GitHub synchronization and dispatch only. The runtime gate is `data/development/coordinator.json`; if `enabled` is not true, stop after a read-only status report.
 
+## Context checkpoints
+
+Follow [the shared handoff process](../../docs/CONTEXT_HANDOFF.md). At **70% observed context usage**, begin saving state; finish by **75%**, then use a supported compaction control if available. New accepted designs, architecture choices and rationale must be in `docs/decisions/` before compaction, with proposals still marked proposed. Update the current-state document and relevant brief within the task's existing scope. Save a local ignored checkpoint with ticket/PR/head identities, claim/run/worker ownership, artifacts, pending delivery intents, uncertainty and exact next action. Link the checkpoint or permitted summary to the ticket/evidence record where applicable; never publish private runtime evidence or secrets merely to checkpoint.
+
+If the current surface exposes no reliable usage signal, checkpoint at meaningful milestones and before long phases and record usage as unavailable. Do not infer a percentage from subscription limits, message count or an unrelated token budget. If it exposes no supported compaction control, report that limitation; offer `/compact` only after verifying support for that surface. These instructions do not establish configured runtime thresholds or a completed compaction.
+
+Compaction does not release or renew claims, stop a worker, complete a ticket or permit another dispatch. On recovery, read fresh instructions and the latest relevant checkpoint, verify actual agents/queue/outbox and the current PR head, and resume the saved next action. An expired lease or missing chat context is not proof a worker stopped. Preserve the existing uncertainty/reconciliation rules and never spawn a replacement merely because context was compacted. [DEC-0003](../../docs/decisions/0003-context-checkpoint-compaction.md) supplements the existing board and ticket-intake decisions.
+
 ## One queue sweep
 
 1. Use this source workspace explicitly. Read root `AGENTS.md`, `docs/DEVELOPMENT_WORKFLOW.md`, this contract and the current local coordinator gate. Do not confuse engineering research with the separate weekly channel-reach research.

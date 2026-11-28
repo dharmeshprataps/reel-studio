@@ -9,6 +9,13 @@ The current product direction is a reusable **question-and-answer Reel workflow 
 - Treat saved status documents as dated orientation. Refresh live service/queue state before operational actions, and update the handoff after material changes.
 - Coordinate method-level edits in shared `instagram_queue.py` and shared routes in `library_server.py` across review and publishing work. New area chats should onboard read-only before beginning a concrete task.
 
+## Context checkpoints and compaction
+
+- The user's 29 November 2026 rule is to begin a durable checkpoint at **70% observed context usage**, finish it by **75%**, then compact using a supported control when available. Read `docs/CONTEXT_HANDOFF.md`; do not claim exact percentages, threshold enforcement or a completed compaction without verified evidence from the current surface.
+- Record new accepted designs and their rationale in `docs/decisions/` when accepted; do not defer their only record until the usage threshold. Before compaction, verify those records are current and keep proposals explicitly proposed. Update `docs/CURRENT_STATE.md` and the relevant area brief, and record the actual ticket/PR/head, artifacts, worker ownership, evidence, uncertainties and exact next action in a local ignored session checkpoint. Preserve pending source changes and review status; saving a checkpoint does not authorize a commit, merge or deployment.
+- If context usage is unavailable, checkpoint proactively at meaningful milestones and before long phases; record the signal as unavailable rather than inventing a percentage. If compaction control is unavailable, state the limitation. Suggest `/compact` only when verified as supported by that particular surface.
+- After compaction, read fresh project instructions and the saved checkpoint, reconcile actual worker/queue/PR state before mutating anything, and resume the recorded next action without duplicating agents or reopening completed work. Handoffs contain Keychain references, never credential values. [DEC-0003](docs/decisions/0003-context-checkpoint-compaction.md) records this accepted policy and its verification limits.
+
 ## Engineering tickets, agents, resources and decisions
 
 - Use the private `dharmeshprataps/reel-studio` GitHub repository for issues, code and pull requests, and the local Vikunja engineering board for the synchronized visual queue. Read `docs/DEVELOPMENT_WORKFLOW.md` and `ops/development/COORDINATOR.md` before queue work.
