@@ -1,0 +1,92 @@
+# Python and local build environments
+__pycache__/
+*.py[cod]
+.venv/
+.cache/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+.DS_Store
+
+# Credentials and machine-specific configuration. Examples remain shareable.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+config/*.local.*
+config/*secrets*.*
+*.local.json
+*.local.yaml
+*.local.yml
+*.local.toml
+*.local.php
+secrets/
+.secrets/
+.netrc
+
+# Live catalogue, backups, OAuth/TLS files, service state and logs
+/data/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite-journal
+*.sqlite3-journal
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.log
+*.pid
+*.pid.json
+
+# Local board/agent service state and isolated worker checkouts
+/ops/local/
+/ops/runtime/
+/ops/state/
+/ops/vendor/
+/vendor/
+/.worktrees/
+/.agent-runtime/
+
+# User attachments and generated media/evidence bundles
+/.codex-attachments/
+output/
+outputs/
+media/
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.zip
+*.tar.gz
+
+# Account-specific strategy and local chat/schedule identities.
+# Keep reusable docs, skills and work-area briefs in the private source repo.
+/config/instagram_editorial.json
+/subprojects/chats.json
+/subprojects/**/reports/
+/subprojects/**/sources/
+/subprojects/**/experiments/*.jsonl
+
+# Historical single-account batch scripts; generalize before source distribution.
+/scripts/build_reviewed_batch.py
+/scripts/export_reviewed_batch.py
+/scripts/sync_reviewed_batch.py
+/scripts/render_camera_corrections.py
+/scripts/render_subtitle_corrections.py
+/scripts/render_profile_assets.py

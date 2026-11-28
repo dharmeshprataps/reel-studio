@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reel Analytics Insights"
+  short_description: "Explain Reel performance from saved local evidence"
+  default_prompt: "Use $reel-analytics-insights to explain our latest cached Reel performance, its limits, and one useful next test."

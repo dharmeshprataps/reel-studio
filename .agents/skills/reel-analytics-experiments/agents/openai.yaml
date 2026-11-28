@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reel Analytics Experiments"
+  short_description: "Save editorial hypotheses and compare later results"
+  default_prompt: "Use $reel-analytics-experiments to save one testable editorial hypothesis with a metric, fair comparison, and next measurement."

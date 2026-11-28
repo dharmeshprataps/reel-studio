@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "source": {
+    "id": "first-source",
+    "path": "source.mp4",
+    "rights": {
+      "status": "owned",
+      "evidence": "REPLACE with the recording ownership or permission reference for this source."
+    }
+  },
+  "clips": [
+    {
+      "id": "first-clip",
+      "start": 0,
+      "end": 15,
+      "title": "Replace with the clip title",
+      "targets": ["youtube", "instagram", "tiktok"]
+    }
+  ]
+}

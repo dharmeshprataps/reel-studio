@@ -1,0 +1,263 @@
+"""Crash recovery and bounded dispatch using temporary ledgers and mocked APIs."""
+from contextlib import redirect_stdout
+from copy import deepcopy
+import io
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from clip_pipeline.development_queue import DevelopmentQueue, DevelopmentQueueError
+from scripts import reel_development_dispatch as dispatch
+
+
+class DevelopmentDispatchTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory(prefix='development dispatch ')
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name).resolve()
+        self.state=self.root/'data/development'
+        self.queue=DevelopmentQueue(self.state/'queue.sqlite3')
+        self.config={'repository':'owner/reel-studio'}
+        self.head='b'*40
+        self.comments=[]
+        self.posts=[]
+        self.api_calls=[]
+        def github(method,path,payload=None):
+            self.api_calls.append((method,path,payload))
+            if method=='GET' and '/pulls/' in path:
+                return {'head':{'sha':self.head},'base':{'repo':{'full_name':self.config['repository']}}}
+            if method=='GET' and '/comments?' in path:
+                return list(self.comments)
+            if method=='POST' and path.endswith('/comments'):
+                self.posts.append(payload['body'])
+                self.comments.append({'body':payload['body']})
+                return {'id':len(self.posts)}
+            raise AssertionError('Unexpected mocked GitHub operation: '+method+' '+path)
+        patches=[patch.object(dispatch,'ROOT',self.root),patch.object(dispatch,'STATE',self.state),
+                 patch.object(dispatch,'store',return_value=self.queue),
+                 patch.object(dispatch,'load_config',return_value=self.config),
+                 patch.object(dispatch,'sync',return_value=[]),
+                 patch.object(dispatch,'set_stage'),
+                 patch.object(dispatch,'gh_api',side_effect=github),
+                 patch.object(dispatch.subprocess,'run',side_effect=AssertionError('No real Git command in dispatch tests'))]
+        self.mocks=[]
+        for item in patches:
+            self.mocks.append(item.start());self.addCleanup(item.stop)
+        self.sync=self.mocks[4]
+        self.set_stage=self.mocks[5]
+
+    def ticket(self,number=1,**updates):
+        data={'ticket_key':f'owner/reel-studio#{number}','title':'Bounded task','state':'ready',
+              'eligible':True,'scope':'code','revision':'a'*40,'dependencies':[],'metadata':{'priority':2}}
+        data.update(updates)
+        return self.queue.upsert_ticket(data)['ticket']
+
+    def claim(self,number=1,stage='research',worker='worker-one'):
+        ticket=self.queue.get_ticket(f'owner/reel-studio#{number}')
+        claim=self.queue.claim(ticket['ticket_key'],stage,stage+'-agent')
+        self.queue.bind(claim['run_id'],claim['token'],worker)
+        manifest={**claim,'ticket':ticket,'source_root':str(self.root),'worker_id':worker}
+        path=self.state/'runs'/claim['run_id']/'claim.json'
+        dispatch.write(path,manifest,private=True)
+        return path,manifest
+
+    def event(self,path,manifest,result):
+        target=self.state/'outbox'/(manifest['run_id']+'.json')
+        dispatch.write(target,{'state':'pending','manifest':str(path),'result':result},private=True)
+        return target
+
+    def completed_events(self):
+        with sqlite3.connect(self.queue.dbpath) as db:
+            return db.execute("SELECT COUNT(*) FROM development_events WHERE event_type='completed'").fetchone()[0]
+
+    def command(self,*args):
+        output=io.StringIO()
+        with patch('sys.argv',['reel_development_dispatch.py',*map(str,args)]),redirect_stdout(output):
+            dispatch.main()
+        return json.loads(output.getvalue())
+
+    def test_finish_persists_private_intent_before_completion_and_replays_once(self):
+        self.ticket(state='inbox')
+        path,manifest=self.claim()
+        result={'summary':'Evidence saved','artifact':'research-note.md'}
+        result_path=path.parent/'result.json';dispatch.write(result_path,result)
+        target=self.state/'outbox'/(manifest['run_id']+'.json')
+        complete=self.queue.complete
+        def verify_then_complete(*args):
+            event=json.loads(target.read_text())
+            self.assertEqual(event['result'],result)
+            self.assertEqual(event['state'],'pending')
+            self.assertEqual(target.stat().st_mode & 0o777,0o600)
+            return complete(*args)
+        with patch.object(self.queue,'complete',side_effect=verify_then_complete):
+            self.command('finish',path,result_path)
+        self.assertEqual(json.loads(target.read_text())['state'],'sent')
+        self.assertEqual(self.completed_events(),1)
+        self.assertEqual(len(self.posts),1)
+        original=target.read_bytes()
+        self.command('finish',path,result_path)
+        self.assertEqual(target.read_bytes(),original)
+        self.assertEqual(self.completed_events(),1)
+        self.assertEqual(len(self.posts),1)
+        self.assertEqual(self.queue.get_ticket(manifest['ticket_key'])['state'],'researched')
+
+    def test_crash_after_local_completion_retries_delivery_without_duplicate_event(self):
+        self.ticket(state='inbox');path,manifest=self.claim()
+        event=self.event(path,manifest,{'summary':'Saved research'})
+        self.set_stage.side_effect=RuntimeError('Simulated remote interruption')
+        with self.assertRaises(RuntimeError):dispatch.flush(self.queue,self.config)
+        self.assertEqual(self.completed_events(),1)
+        self.assertEqual(json.loads(event.read_text())['state'],'pending')
+        self.set_stage.side_effect=None
+        dispatch.flush(self.queue,self.config)
+        self.assertEqual(self.completed_events(),1)
+        self.assertEqual(len(self.posts),1)
+        self.assertEqual(json.loads(event.read_text())['state'],'sent')
+
+    def test_existing_outcome_cannot_be_replaced_with_changed_result(self):
+        self.ticket(state='inbox');path,manifest=self.claim()
+        event=self.event(path,manifest,{'summary':'Original'})
+        result_path=path.parent/'different.json';dispatch.write(result_path,{'summary':'Different'})
+        original=event.read_bytes()
+        with self.assertRaisesRegex(ValueError,'cannot be replaced'):
+            self.command('finish',path,result_path)
+        self.assertEqual(event.read_bytes(),original)
+        self.assertEqual(self.completed_events(),0)
+        self.set_stage.assert_not_called()
+        self.assertEqual(self.api_calls,[])
+
+    def test_secret_result_is_rejected_before_an_outbox_file_is_created(self):
+        self.ticket(state='inbox');path,manifest=self.claim()
+        result_path=path.parent/'result.json';dispatch.write(result_path,{'access_token':'fixture-only'})
+        with self.assertRaisesRegex(DevelopmentQueueError,'Credentials'):
+            self.command('finish',path,result_path)
+        self.assertFalse((self.state/'outbox'/(manifest['run_id']+'.json')).exists())
+        self.assertEqual(self.completed_events(),0)
+
+    def test_fenced_late_result_is_quarantined_and_does_not_stop_other_outcomes(self):
+        self.ticket(state='inbox');path,manifest=self.claim()
+        self.queue.reconcile(manifest['run_id'],manifest['token'],'retry','Verified original worker stopped')
+        stale=self.event(path,manifest,{'summary':'Late old result'})
+        self.ticket(2,state='inbox');other_path,other=self.claim(2,worker='worker-two')
+        valid=self.event(other_path,other,{'summary':'Valid result'})
+        output=dispatch.flush(self.queue,self.config)
+        self.assertEqual(json.loads(stale.read_text())['state'],'rejected')
+        self.assertEqual(json.loads(valid.read_text())['state'],'sent')
+        self.assertEqual(self.completed_events(),1)
+        self.assertEqual(len(self.posts),1)
+        self.assertEqual(self.set_stage.call_args.args[1],2)
+        self.assertTrue(any(item['run_id']==manifest['run_id'] and item['state']=='rejected' for item in output))
+        self.assertEqual(dispatch.flush(self.queue,self.config),[])
+
+    def test_comment_deduplication_checks_later_pages(self):
+        self.ticket(state='inbox');path,manifest=self.claim()
+        self.event(path,manifest,{'summary':'Saved research'})
+        marker='<!-- reel-agent-run:'+manifest['run_id']+' -->'
+        def github(method,path,payload=None):
+            self.assertEqual(method,'GET')
+            if 'page=100&page=1' in path:return [{'body':'Older discussion'}]*100
+            self.assertIn('page=100&page=2',path)
+            return [{'body':'Already delivered '+marker}]
+        with patch.object(dispatch,'gh_api',side_effect=github) as api:
+            dispatch.flush(self.queue,self.config)
+        self.assertEqual(api.call_count,2)
+        self.assertEqual(self.completed_events(),1)
+
+    def test_plan_respects_two_active_workers_and_one_implementation(self):
+        self.ticket();implementation=self.queue.claim('owner/reel-studio#1','implementation','prior-implementer')
+        self.queue.bind(implementation['run_id'],implementation['token'],'prior-worker')
+        self.ticket(2);self.ticket(3,state='inbox');self.ticket(4,state='inbox')
+        planned=dispatch.plan(self.queue,self.config)
+        self.assertEqual(len(planned['claims']),1)
+        self.assertEqual(planned['claims'][0]['stage'],'research')
+        active=self.queue.status()['active_runs']
+        self.assertEqual(len(active),2)
+        self.assertEqual(sum(run['stage']=='implementation' for run in active),1)
+        manifest=Path(planned['claims'][0]['manifest'])
+        self.assertTrue(manifest.is_relative_to(self.state/'runs'))
+        self.assertEqual(manifest.stat().st_mode & 0o777,0o600)
+        self.assertEqual(dispatch.plan(self.queue,self.config)['claims'],[])
+
+    def test_plan_leaves_sync_warning_tickets_unclaimed(self):
+        first=self.ticket(state='inbox');self.ticket(2,state='inbox')
+        self.sync.return_value=[{**first,'sync_warnings':['Reconcile a stale external transition']}]
+        planned=dispatch.plan(self.queue,self.config)
+        self.assertEqual([claim['ticket'] for claim in planned['claims']],['owner/reel-studio#2'])
+        self.assertEqual(self.queue.get_ticket(first['ticket_key'])['runs'],[])
+
+    def test_main_rejects_an_outside_manifest_before_git_or_completion(self):
+        outside=self.root/'claim.json';dispatch.write(outside,{'run_id':'a'*32})
+        with self.assertRaisesRegex(ValueError,'saved coordinator claim'):
+            self.command('checkout',outside)
+        self.assertEqual(self.api_calls,[])
+
+    def test_initial_checkout_is_an_isolated_branch_without_live_data_copy(self):
+        manifest={'stage':'implementation','ticket_key':'owner/reel-studio#5','run_id':'c'*32,'input_revision':'a'*64,'ticket':{'state':'ready'}}
+        with patch.object(dispatch.subprocess,'run',return_value=SimpleNamespace(stdout='')) as git:
+            saved=dispatch.prepare_checkout(manifest,self.config)
+        target=self.root/'.worktrees'/('implementation-5-'+'c'*10)
+        self.assertEqual(saved['workspace'],str(target))
+        self.assertEqual(saved['branch'],'agent/issue-5-'+'c'*10)
+        commands=[call.args[0] for call in git.call_args_list]
+        self.assertEqual(commands[-1],['git','-C',str(self.root),'worktree','add','-b',saved['branch'],str(target),'origin/main'])
+        self.assertFalse((target/'data').exists())
+        self.assertEqual(self.api_calls,[])
+
+    def checkout_manifest(self,stage='review'):
+        return {'stage':stage,'ticket_key':'owner/reel-studio#5','run_id':'c'*32,'input_revision':self.head,
+                'ticket':{'state':'changes_requested' if stage=='implementation' else 'code_review','runs':[
+                    {'stage':'implementation','state':'completed','result':{'head_sha':self.head,'pr_url':'https://github.com/owner/reel-studio/pull/7'}}]}}
+
+    def test_rework_and_review_checkout_use_verified_implementation_head(self):
+        def git(command,**kwargs):
+            return SimpleNamespace(stdout=self.head if command[-2:]==['rev-parse','FETCH_HEAD'] else '')
+        for stage in ('implementation','review'):
+            with self.subTest(stage=stage),patch.object(dispatch.subprocess,'run',side_effect=git) as run:
+                saved=dispatch.prepare_checkout(self.checkout_manifest(stage),self.config)
+                commands=[call.args[0] for call in run.call_args_list]
+                self.assertIn(['git','-C',str(self.root),'fetch','origin','pull/7/head'],commands)
+                self.assertEqual(commands[-1][-1],self.head)
+                if stage=='review':self.assertIn('--detach',commands[-1]);self.assertIsNone(saved['branch'])
+                else:self.assertIn('-b',commands[-1])
+
+    def test_changed_or_cross_repository_pr_never_creates_checkout(self):
+        for change in ('changed','other-repository'):
+            manifest=self.checkout_manifest()
+            if change=='changed':self.head='d'*40
+            else:manifest['ticket']['runs'][0]['result']['pr_url']='https://github.com/another/repo/pull/7'
+            with self.subTest(change=change),patch.object(dispatch.subprocess,'run',return_value=SimpleNamespace(stdout='')) as git:
+                with self.assertRaises(DevelopmentQueueError):dispatch.prepare_checkout(manifest,self.config)
+                self.assertFalse(any('worktree' in call.args[0] for call in git.call_args_list))
+
+    def test_changed_remote_head_rejects_finish_before_local_transition(self):
+        self.ticket();path,manifest=self.claim(stage='implementation')
+        event=self.event(path,manifest,{'head_sha':'b'*40,'pr_url':'https://github.com/owner/reel-studio/pull/7'})
+        self.head='d'*40
+        output=dispatch.flush(self.queue,self.config)
+        self.assertEqual(output[0]['state'],'rejected')
+        self.assertEqual(json.loads(event.read_text())['state'],'rejected')
+        self.assertEqual(self.queue.get_ticket(manifest['ticket_key'])['state'],'doing')
+        self.assertEqual(self.completed_events(),0)
+        self.set_stage.assert_not_called()
+        self.assertEqual(self.posts,[])
+
+    def test_review_verifies_remote_head_before_accepting_verdict(self):
+        self.ticket()
+        implemented=self.queue.claim('owner/reel-studio#1','implementation','implementer')
+        self.queue.bind(implemented['run_id'],implemented['token'],'implementation-worker')
+        self.queue.complete(implemented['run_id'],implemented['token'],{'head_sha':self.head,'pr_url':'https://github.com/owner/reel-studio/pull/7'})
+        path,manifest=self.claim(stage='review',worker='independent-reviewer')
+        event=self.event(path,manifest,{'head_sha':self.head,'verdict':'approved'})
+        self.head='d'*40
+        dispatch.flush(self.queue,self.config)
+        self.assertEqual(json.loads(event.read_text())['state'],'rejected')
+        self.assertEqual(self.queue.get_ticket(manifest['ticket_key'])['state'],'code_review')
+        self.assertEqual(self.completed_events(),1)
+        self.set_stage.assert_not_called()
+
+
+if __name__=='__main__':unittest.main()

@@ -1,0 +1,58 @@
+name: Bug report
+description: Record a reproducible failure with evidence and a clear completion check.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search for an existing ticket first. Keep credentials, database exports, private analytics and user media out of the issue. Link local evidence by its record or artifact ID without copying secrets.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Work area
+      options:
+        - Project Hub
+        - Clip Production
+        - Library and Review
+        - Publishing and Reliability
+        - Analytics and Insights
+        - Reach Research
+        - Board and Agent Operations
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Failure and impact
+      description: What failed, when did it happen, and who or what was affected?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction and expected behavior
+      description: Give minimal steps, the observed result, and the expected result. Distinguish live observations from a hypothesis.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence and exact identities
+      description: Include relevant commit, Reel/version/job/report/snapshot IDs, safe error text, times and source links. State missing evidence explicitly.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: List observable conditions and meaningful regression checks that prove the failure is fixed.
+      placeholder: "- [ ] The triggering case produces the expected result."
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope, dependencies and operational limits
+      description: Identify affected components, related tickets, safe test fixtures, and any production action requiring a separate decision. A code ticket does not authorize posting, approval, credential changes or schedule changes.
+    validations:
+      required: true

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reel Reach Research"
+  short_description: "Turn new reach research into saved Reel strategy"
+  default_prompt: "Use $reel-reach-research to check new Instagram reach guidance, compare it with our cached Reel results, and save practical strategy feedback."

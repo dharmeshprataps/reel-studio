@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "name": "sushant-faultline",
+  "speaker_name": "Sushant Sareen",
+  "show": "Faultline",
+  "publisher": "Times Axis",
+  "language": "en",
+  "template_version": "qa-v2-reference",
+  "crop": {"x": 0.32, "y": 0.02, "width": 0.484, "height": 0.98},
+  "rights": {
+    "status": "unverified",
+    "evidence": "Permission to repost the publisher's footage has not been recorded."
+  }
+}

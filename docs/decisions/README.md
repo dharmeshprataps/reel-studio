@@ -1,0 +1,15 @@
+# Important decisions
+
+Store durable architecture and operating choices here so future work can explain why a system was built a certain way. These records are versioned with the code in the private GitHub repository. They are separate from the local Reel strategy ledger, whose exact performance evidence and immutable plans remain in the business catalogue.
+
+| ID | Decision | Status |
+| --- | --- | --- |
+| DEC-0001 | [Local development board, private GitHub and bounded agent workflow](0001-development-workflow.md) | Accepted design; deployment verification recorded separately |
+
+Use [TEMPLATE.md](TEMPLATE.md) for a new decision. Assign the next unused stable numeric ID; never reuse a withdrawn or superseded ID.
+
+A decision records the problem, actual authorization or source of the requirement, alternatives considered, choice, consequences, validation and revisit trigger. Link to the actual issue/PR and relevant [curated resources](../../resources/README.md) after those records exist. Do not invent future GitHub URLs or claim a deployment from an accepted design.
+
+When a decision changes, add a new record explaining the new evidence or requirement and link it as superseding the earlier record. Keep the earlier reasoning readable. Distinguish a correction from a policy reversal and include the reason for either. Credentials, private account analytics and media evidence do not belong in this directory.
+
+Normal ticket state changes belong in GitHub and the development queue. Use a decision record for meaningful changes to architecture, operating policy, data ownership, safety boundaries or project scope.

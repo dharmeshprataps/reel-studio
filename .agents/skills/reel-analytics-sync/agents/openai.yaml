@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reel Analytics Sync"
+  short_description: "Refresh and preserve local Instagram analytics"
+  default_prompt: "Use $reel-analytics-sync to refresh our tracked Instagram Reels and report the saved coverage and errors."

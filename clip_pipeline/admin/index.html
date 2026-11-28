@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#171924">
+  <title>Reel Studio · Admin</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/admin.css?v=priorities-1">
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#overview"><span class="brand-mark">R<span></span></span><span>Reel Studio<small>YOUR LOCAL WORKSPACE</small></span></a>
+    <div class="nav-label">WORKSPACE</div>
+    <nav aria-label="Main navigation">
+      <button class="nav-item active" data-view="overview"><span data-icon="overview"></span>Overview</button>
+      <button class="nav-item" data-view="reels"><span data-icon="reels"></span>Reel library<span id="nav-reel-count" class="nav-count">—</span></button>
+      <button class="nav-item" data-view="priorities"><span data-icon="spark"></span>Review priorities</button>
+      <button class="nav-item" data-view="sources"><span data-icon="sources"></span>Source videos</button>
+      <button class="nav-item" data-view="links"><span data-icon="link"></span>Shared links</button>
+      <button class="nav-item" data-view="instagram"><span data-icon="instagram"></span>Instagram</button>
+      <button class="nav-item" data-view="knowledge"><span data-icon="spark"></span>Insights &amp; strategy</button>
+    </nav>
+    <div class="sidebar-tip"><span data-icon="spark"></span><strong>One question. One answer.</strong><p>Your sources, edits, and shared links stay together.</p></div>
+    <div class="sidebar-footer"><span class="status-dot"></span><div>Local on your Mac<small id="service-status">Connecting to library…</small></div></div>
+  </aside>
+
+  <div class="app-shell">
+    <header class="topbar"><div><span class="crumb">WORKSPACE</span><span class="crumb-separator">/</span><span id="breadcrumb">Overview</span></div><div class="connection"><span class="status-dot"></span><span id="connection-label">Connecting</span></div></header>
+    <main>
+      <div class="page-header"><div><p class="eyebrow" id="page-eyebrow">YOUR CLIPPING WORKSPACE</p><h1 id="page-title">A clear view of every clip.</h1><p class="page-description" id="page-description">Track your sources, review your Reels, and keep every shared link in one place.</p></div><div class="header-actions"><button class="button secondary" id="refresh"><span data-icon="refresh"></span>Refresh</button><button class="button primary" id="add-source"><span data-icon="plus"></span>Add source</button></div></div>
+      <div id="error-banner" class="error-banner" role="alert" hidden></div>
+      <div id="stats-grid" class="stats-grid" aria-label="Library totals"></div>
+      <div id="main-content"><div class="loading-state"><span class="spinner"></span>Loading your library…</div></div>
+      <footer class="main-footer"><span id="sync-time">Waiting for library</span><span>Reel Studio · Local admin</span></footer>
+    </main>
+  </div>
+
+  <dialog id="source-dialog" class="small-dialog" aria-labelledby="new-source-title">
+    <div class="dialog-top"><h2 id="new-source-title">Add a YouTube source</h2><button class="icon-button" data-action="close-source" aria-label="Close source form"><span data-icon="close"></span></button></div>
+    <p class="muted">Save a video to track it in your library. Saved sources wait for a pipeline run.</p>
+    <form id="source-form"><label>YouTube URL<input name="url" type="url" placeholder="https://www.youtube.com/watch?v=…" required></label><label>Title <span class="muted">(optional)</span><input name="title" placeholder="A title to recognize this interview"></label><p class="form-feedback" id="source-feedback" role="status"></p><div class="form-actions"><button class="button secondary" type="button" data-action="close-source">Cancel</button><button class="button primary" type="submit">Save source</button></div></form>
+  </dialog>
+  <dialog id="source-info-dialog" class="source-info-dialog" aria-labelledby="source-info-title"><div class="dialog-top"><span class="eyebrow">SOURCE DETAILS</span><button class="icon-button" data-action="close-source-info" aria-label="Close source details"><span data-icon="close"></span></button></div><div id="source-info-body"></div></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script type="module" src="/admin.js?v=priorities-1"></script>
+</body>
+</html>

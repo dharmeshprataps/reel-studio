@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "type": "question_answer_reel_specification",
+  "implementation_status": "python_template_available_editorial_spec_not_cli_preset",
+  "render_api": "clip_pipeline.qa_reel.render_qa_reel",
+  "default_when_timestamps_known": "edit_selected_moment",
+  "speaker": "Answer speaker",
+  "source": {
+    "url": null,
+    "local_video": null,
+    "show": null,
+    "publisher": null,
+    "interview_date": null,
+    "publication_date": null,
+    "credit_date_basis": "Label publication date as Published unless interview date is known"
+  },
+  "edit": {
+    "question": "Short question faithful to the retained answer?",
+    "answer_start_seconds": null,
+    "answer_end_seconds": null,
+    "endpoint_verified_against_audio": false,
+    "open_on_answer": true,
+    "retain_host_exchange_when_meaningful": true,
+    "preserve_meaning_changing_qualifications": true,
+    "duration_preference_seconds": [15, 45],
+    "allow_longer_for_complete_meaning": true,
+    "subtitle_corrections": []
+  },
+  "visual_template": {
+    "template_version": "qa-v2-reference",
+    "reference_inspected": true,
+    "reference_measurements": "docs/QA_VISUAL_REFERENCE.md",
+    "match_basis": "composition_calibrated_from_attached_mp4_source_camera_footage_differs",
+    "question_visible_throughout": true,
+    "speaker_crop": null,
+    "speaker_crop_coordinates": "normalized_source_rectangle_calibrated_per_camera",
+    "speaker_crop_example": {
+      "source_video_id": "jgQH_kplVsc",
+      "x": 0.32,
+      "y": 0.02,
+      "width": 0.484,
+      "height": 0.98
+    },
+    "question_style": {
+      "single_line": true,
+      "font_weight": "bold",
+      "max_font_size": 60,
+      "center_y": 270,
+      "highlight_phrase": null,
+      "highlight_color": "#ffcb84",
+      "underline": false
+    },
+    "video_region": {"x": 0, "y": 356, "width": 1080, "height": 1228, "fill": true},
+    "subtitle_style": {
+      "font_size": 42,
+      "font_weight": "bold",
+      "center_y": 1465,
+      "color": "#ffffff",
+      "stroke_color": "#000000",
+      "stroke_width": 2,
+      "card": false
+    },
+    "credit_style": {
+      "speaker_name_separate": true,
+      "speaker_font_size": 42,
+      "speaker_center_y": 1662,
+      "detail_font_size": 28,
+      "detail_center_y": 1717,
+      "detail_color": "#bac0c4"
+    }
+  },
+  "export": {
+    "width": 1080,
+    "height": 1920,
+    "container": "mp4",
+    "original_voice": true,
+    "deliver_rendered_file": true
+  }
+}

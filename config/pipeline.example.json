@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "status": "draft_design_not_loaded_by_cli",
+  "sources": {
+    "allowlist": [],
+    "eligible_rights_statuses": ["owned", "licensed", "permission"],
+    "unknown_rights_action": "hold",
+    "check_destination_scope_and_expiry_at_dispatch": true
+  },
+  "selection": {
+    "niche": null,
+    "languages": [],
+    "preferred_min_seconds": 20,
+    "preferred_max_seconds": 60,
+    "require_complete_thought": true,
+    "deduplicate_overlapping_candidates": true,
+    "low_confidence_action": "hold"
+  },
+  "render": {
+    "width": 1080,
+    "height": 1920,
+    "layout": "fit_and_pad",
+    "captions": "provider_and_style_to_be_selected"
+  },
+  "publication": {
+    "target_mode": "automatic",
+    "enabled": false,
+    "enable_when": "source_rules_content_rules_and_platform_eligibility_are_configured",
+    "platforms": ["youtube", "instagram", "tiktok"],
+    "accounts": [],
+    "daily_limit_per_account": null,
+    "timezone": "Asia/Kolkata",
+    "ambiguous_submission_action": "reconcile_then_hold_if_unresolved"
+  }
+}

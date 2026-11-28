@@ -1,0 +1,58 @@
+name: Feature or improvement
+description: Define a bounded product change that research, implementation and review can share.
+title: "[Feature] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search for a duplicate before creating a ticket. Write the user outcome and completion checks before implementation. Keep local runtime data and credentials out of the issue.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Work area
+      options:
+        - Project Hub
+        - Clip Production
+        - Library and Review
+        - Publishing and Reliability
+        - Analytics and Insights
+        - Reach Research
+        - Board and Agent Operations
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: User problem and resulting behavior
+      description: Describe the concrete trigger, present behavior, and desired outcome.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence and prior decisions
+      description: Link relevant reports, recommendation/plan versions, user requests, source documentation and related tickets. Label assumptions.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Use observable checks, including the result a reviewer will inspect.
+      placeholder: "- [ ] A user can complete the intended action."
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and dependencies
+      description: Name the components to change, non-goals, dependencies and open decisions. Keep one implementable outcome per ticket.
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: Validation and operational impact
+      description: State meaningful tests, UI or media inspection where relevant, migration/rollback needs, and whether a separate production decision is needed. Implementation does not implicitly approve Reels or alter publishing.
+    validations:
+      required: true

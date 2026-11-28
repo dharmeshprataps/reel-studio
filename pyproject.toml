@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clip-pipeline"
+version = "0.3.0"
+description = "YouTube download, local transcription, highlight ranking, and clip rendering"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+youtube = ["yt-dlp[default]"]
+# PyAV 19 removed metadata_errors, still passed by faster-whisper 1.2.x.
+transcription = ["faster-whisper>=1.2.0,<2", "av>=11,<19"]
+render = ["Pillow>=11"]
+pipeline = ["yt-dlp[default]", "faster-whisper>=1.2.0,<2", "av>=11,<19", "Pillow>=11"]
+
+[project.scripts]
+clip-pipeline = "clip_pipeline.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["clip_pipeline*"]
+
+[tool.setuptools.package-data]
+clip_pipeline = ["admin/*.html", "admin/*.css", "admin/*.js"]

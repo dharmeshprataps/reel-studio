@@ -1,0 +1,271 @@
+{
+  "schema_version": 1,
+  "project": "Reel Studio",
+  "repository": "dharmeshprataps/reel-studio",
+  "purpose": "Initial engineering backlog. Research tickets describe future work and do not authorize production changes.",
+  "items": [
+    {
+      "key": "RS-001",
+      "title": "Correct the stale README description of live publishing and analytics",
+      "area": "project-hub",
+      "kind": "documentation",
+      "priority": 2,
+      "state": "ready",
+      "agent_eligible": true,
+      "problem": "The README opening describes implemented Instagram publishing and local analytics, but its final paragraph still calls live publishing, scheduling, a worker service and performance analytics future work.",
+      "acceptance": [
+        "Rewrite the final paragraph to agree with docs/ARCHITECTURE.md and docs/START_HERE.md about implemented Instagram publishing, the managed worker and local analytics history.",
+        "Keep continuous source intake, active-speaker tracking and YouTube Shorts/TikTok adapters explicitly future work.",
+        "Link to the current operating documentation without embedding mutable deployment counts, credentials or account-specific identifiers.",
+        "Change only README.md; submit a pull request and obtain independent review of its exact head revision."
+      ],
+      "allowed_paths": ["README.md"],
+      "checks": ["Compare the updated capability statements against docs/ARCHITECTURE.md and docs/START_HERE.md.", "Review the diff for unrelated edits and credential or private-data disclosure."],
+      "dependencies": [],
+      "scope": "A small portable documentation correction only. No command execution against production services, media or account state is required.",
+      "risk": "low"
+    },
+    {
+      "key": "RS-002",
+      "title": "Design scheduled backups and verify restoration in an isolated workspace",
+      "area": "publishing-reliability",
+      "kind": "reliability",
+      "priority": 1,
+      "state": "research",
+      "agent_eligible": false,
+      "problem": "The project has dated pre-change SQLite backups, but a scheduled backup policy and an independently verified restoration path have not been established. Media, board data, the engineering queue and Keychain scope also require an explicit recovery plan.",
+      "acceptance": [
+        "Inventory the business catalogue, engineering queue, board database, recipes and media needed for recovery; distinguish replaceable caches from irreplaceable evidence.",
+        "Propose a consistent SQLite online-backup method, retention policy, integrity checks and board export procedure without copying credentials into archives.",
+        "Demonstrate restoration into disposable locations with publication disabled and fake credentials; verify representative relationships and artifact hashes.",
+        "Document off-device backup options and their privacy implications; do not activate a destination or recurring task during research.",
+        "Produce a reviewable implementation ticket with recovery objectives and explicit deployment approval requirements."
+      ],
+      "allowed_paths": ["docs/", "scripts/", "tests/"],
+      "checks": ["Temporary-database backup and restore checks.", "No production database replacement or Keychain read.", "Evidence that restored services cannot publish."],
+      "dependencies": [],
+      "scope": "Research and design first. Scheduling backups, choosing an external destination or restoring over live state requires a separately accepted implementation scope.",
+      "risk": "high"
+    },
+    {
+      "key": "RS-003",
+      "title": "Design startup and health visibility for the local services",
+      "area": "publishing-reliability",
+      "kind": "reliability",
+      "priority": 1,
+      "state": "research",
+      "agent_eligible": false,
+      "problem": "The publisher depends on the Mac and managed service being available. Idle-sleep prevention does not establish automatic startup after login or clear reporting of missed service runs.",
+      "acceptance": [
+        "Describe ownership and health signals for the Reel service, board container, local Docker context and recurring coordinator.",
+        "Compare a launch-at-login service with the current explicit start command, including a reversible uninstall and single-instance guarantee.",
+        "Define visible last-success, stale-heartbeat and paused-versus-failed states without creating notification integrations.",
+        "Keep missed-slot behavior, publication gates and the existing posting times unchanged.",
+        "Prepare isolated lifecycle tests and a deployment plan before enabling startup behavior."
+      ],
+      "allowed_paths": ["scripts/reel_library_service.py", "docs/", "tests/"],
+      "checks": ["Lifecycle tests with a fake service and temporary PID records.", "No launch-agent installation or production restart during research."],
+      "dependencies": [],
+      "scope": "Research the operational design. Installation of persistent startup behavior and production restarts remain explicit deployment work.",
+      "risk": "high"
+    },
+    {
+      "key": "RS-004",
+      "title": "Specify an approved-stock panel distinct from the daily review target",
+      "area": "library-review",
+      "kind": "feature",
+      "priority": 1,
+      "state": "research",
+      "agent_eligible": false,
+      "problem": "Completing five reviews can yield fewer than five approved, unused renders. The portal needs to explain how much eligible stock remains and why scheduled slots may have no candidate.",
+      "acceptance": [
+        "Define counts for reviewed, approved current versions, assigned jobs, approved-unused eligible stock and remaining scheduled slots.",
+        "Reuse the publisher's existing eligibility logic rather than introducing a second readiness formula.",
+        "Propose a read-only portal panel with reasons and links to appropriate reviews.",
+        "Preserve the five-distinct-review accounting contract and exact-version approval requirements.",
+        "Create an implementation ticket with mocked API examples, mobile behavior and meaningful eligibility edge cases."
+      ],
+      "allowed_paths": ["clip_pipeline/admin/", "clip_pipeline/library_server.py", "clip_pipeline/instagram_queue.py", "tests/", "docs/"],
+      "checks": ["Proposed examples distinguish status approved from valid current-version approval.", "No score, review decision, job or schedule mutation during research."],
+      "dependencies": [],
+      "scope": "Design a read-only management view. A stock target must not silently increase review limits, approve media or publish filler.",
+      "risk": "medium"
+    },
+    {
+      "key": "RS-005",
+      "title": "Design a bounded source-intake and media-processing queue",
+      "area": "clip-production",
+      "kind": "feature",
+      "priority": 2,
+      "state": "research",
+      "agent_eligible": false,
+      "problem": "Saving a YouTube URL currently records the source but does not start a restartable production job. Automated intake needs resource limits, idempotency and honest editorial review boundaries.",
+      "acceptance": [
+        "Define source intake, discovery, selected-neighborhood verification, render and review-ready states with durable failure information.",
+        "Reuse the caption-first dedicated Q&A path, cached sources/transcripts and saved recipes.",
+        "Specify deduplication by source/job identity, cancellation, restart behavior and a maximum of one heavy local media/model worker on the 16 GB Mac.",
+        "Distinguish candidate counts from accepted clips and retain permission-declaration provenance.",
+        "Plan an isolated test with fixture media; automatic production must never imply automatic approval or publication."
+      ],
+      "allowed_paths": ["clip_pipeline/qa_workflow.py", "clip_pipeline/library.py", "scripts/", "tests/", "docs/"],
+      "checks": ["Fixture-based state and restart tests in the implementation plan.", "No new download, ASR, render or live intake queue during research."],
+      "dependencies": [],
+      "scope": "Research and bounded design before queue implementation. Preserve the existing CLI/model choices and the one-finished-Reel default.",
+      "risk": "medium"
+    },
+    {
+      "key": "RS-006",
+      "title": "Research safe recovery for interrupted resumable uploads",
+      "area": "publishing-reliability",
+      "kind": "bug",
+      "priority": 1,
+      "state": "research",
+      "agent_eligible": false,
+      "problem": "A historical upload failed and the original specific provider error was lost. Existing processing-timeout resume is narrow; a generic interrupted upload must not be replayed as if it were the same condition.",
+      "acceptance": [
+        "Review saved sanitized failure records and existing recovery code without contacting Meta or advancing historical jobs.",
+        "Research current official resumable-upload and container-state documentation through the local crawler.",
+        "Define a state table for safe same-container continuation, failed pre-publication state and ambiguous publication requiring reconciliation.",
+        "Require account, rights, current approval, version/hash and quota checks for any proposed recovery.",
+        "Prepare mocked tests for lost responses, completed containers and duplicate-publication prevention; leave the failed historical job unchanged."
+      ],
+      "allowed_paths": ["clip_pipeline/instagram_client.py", "clip_pipeline/instagram_service.py", "clip_pipeline/instagram_queue.py", "tests/", "docs/"],
+      "checks": ["Mocked provider-state matrix only.", "No live token access, container creation, upload, resume, reconciliation or publication."],
+      "dependencies": [],
+      "scope": "Investigate and propose a specific recovery design. Production recovery is outside this research ticket.",
+      "risk": "high"
+    },
+    {
+      "key": "RS-007",
+      "title": "Design portable account configuration and credential scope",
+      "area": "publishing-reliability",
+      "kind": "architecture",
+      "priority": 2,
+      "state": "research",
+      "agent_eligible": false,
+      "problem": "The reusable product still has account-specific defaults and credentials scoped to the absolute catalogue path. Repository portability and isolated agent worktrees need an explicit configuration contract.",
+      "acceptance": [
+        "Inventory account-specific defaults and absolute-path assumptions without reading stored secrets.",
+        "Define portable example configuration and explicit account selection that fails closed.",
+        "Keep production credentials in the existing Keychain scope; agent worktrees and tests must use fake credentials and disposable catalogues.",
+        "Define a separately authorized migration path if credential or catalogue identity ever changes.",
+        "Prepare compatibility tests proving existing account identity and OAuth scope remain unchanged by default."
+      ],
+      "allowed_paths": ["clip_pipeline/instagram_secrets.py", "clip_pipeline/instagram_queue.py", "config/", "tests/", "docs/"],
+      "checks": ["Static configuration inventory and fake-store tests.", "No Keychain item creation, read, deletion or account-switch operation."],
+      "dependencies": [],
+      "scope": "Architecture research only. Do not rename the production catalogue, copy credentials or broaden OAuth permissions.",
+      "risk": "high"
+    },
+    {
+      "key": "RS-008",
+      "title": "Design formal experiment records linked to strategy and metric evidence",
+      "area": "analytics-insights",
+      "kind": "feature",
+      "priority": 2,
+      "state": "research",
+      "agent_eligible": false,
+      "problem": "Formal experiments currently use an append-only JSONL workflow. Knowledge records and review-priority plans are linked in SQLite, but they do not constitute a relational experiment engine.",
+      "acceptance": [
+        "Inventory the existing experiment-event schema and preserve its history and identity.",
+        "Propose experiment, hypothesis/version, exposure, outcome and decision relationships to real account/Reel/render/job/snapshot and recommendation records.",
+        "Define import idempotency, corrections and an immutable evidence boundary without inventing historical experiments.",
+        "Keep the initial 2.46-hour comparison exploratory and the future 36 hours ±6 hours measurement rule explicit.",
+        "Specify an offline portal view and migration tests; proposed tests do not create posting or analysis schedules."
+      ],
+      "allowed_paths": ["clip_pipeline/analytics_store.py", "clip_pipeline/knowledge_store.py", ".agents/skills/reel-analytics-experiments/", "tests/", "docs/"],
+      "checks": ["Temporary-schema and historical JSONL import design.", "No Meta sync, experiment exposure, ranking change or production DB migration during research."],
+      "dependencies": [],
+      "scope": "Research the integrated experiment model and migration path. Preserve the current strategy baseline and existing JSONL events.",
+      "risk": "medium"
+    },
+    {
+      "key": "RS-009",
+      "title": "Verify supported routes for remaining profile pins and Reel covers",
+      "area": "reach-research",
+      "kind": "research",
+      "priority": 3,
+      "state": "research",
+      "agent_eligible": false,
+      "problem": "Profile introduction posts and Highlights are live, but the desired pin arrangement and published-Reel cover replacements remain unapplied because checked web controls and APIs did not establish a supported route.",
+      "acceptance": [
+        "Read the current implementation handoff before researching so completed posts and Stories are not recreated.",
+        "Check current official platform documentation through the local crawler and distinguish new-container cover parameters from published-media updates.",
+        "Document verified UI capabilities, unsupported operations and any necessary user mobile-app action.",
+        "Preserve the prepared cover assets and references to existing published media.",
+        "Deliver a concrete next-action ticket or a documented limitation; do not change the live profile or publish replacement media."
+      ],
+      "allowed_paths": ["subprojects/reach-research/reports/", "docs/"],
+      "checks": ["Official-source URLs, retrieval dates and explicit capability evidence.", "No login, profile edit, media upload, new post or duplicated Story."],
+      "dependencies": [],
+      "scope": "Capability research and a user-action plan only. Existing publication permissions do not imply executing profile mutations from this ticket.",
+      "risk": "medium"
+    },
+    {
+      "key": "RS-010",
+      "title": "Specify queue health and failure diagnostics in the admin portal",
+      "area": "publishing-reliability",
+      "kind": "feature",
+      "priority": 1,
+      "state": "research",
+      "agent_eligible": false,
+      "problem": "Operators need a clear explanation of why a slot has no post, including insufficient stock, stale worker state, skipped slots, failures and uncertain remote outcomes.",
+      "acceptance": [
+        "Map existing safe status fields to last worker tick, enabled/paused state, power guard, queued jobs, skipped slots and blocking reasons.",
+        "Define sanitized failure details with timestamps and stage names while keeping credentials and raw provider bodies out of the portal.",
+        "Present uncertain publication as requiring reconciliation and avoid a generic Retry button that can duplicate media.",
+        "Propose accessible mobile states for loading, partial failure and stale observations.",
+        "Prepare mock-response tests and a read-only implementation scope; do not create another polling or notification system."
+      ],
+      "allowed_paths": ["clip_pipeline/admin/", "clip_pipeline/library_server.py", "clip_pipeline/instagram_service.py", "tests/", "docs/"],
+      "checks": ["Sanitized mocked worker/job examples.", "No schedule, account, rights, score or job mutation."],
+      "dependencies": ["RS-004"],
+      "scope": "Research a read-only operational dashboard using existing APIs before adding endpoints or controls.",
+      "risk": "medium"
+    },
+    {
+      "key": "RS-011",
+      "title": "Design a portable regression suite for review-to-publication boundaries",
+      "area": "library-review",
+      "kind": "testing",
+      "priority": 2,
+      "state": "research",
+      "agent_eligible": false,
+      "problem": "Existing targeted tests cover individual review and publishing behavior, but independent agent work needs a documented, portable set of checks for interactions between render identity, approval, queueing and saved strategy context.",
+      "acceptance": [
+        "Inventory the existing Python unittest and Node suites and select meaningful boundary checks instead of duplicating implementation details.",
+        "Define fixtures for changed current render, stale approval, saved priority preservation, duplicate assignment and uncertain publication.",
+        "Ensure tests use temporary catalogues, fixture media and fake credentials with no provider requests.",
+        "Document a fast required set and separate optional media/model integration checks.",
+        "Create an implementation ticket for any real coverage gap with expected failure behavior."
+      ],
+      "allowed_paths": ["tests/", "docs/", ".github/workflows/"],
+      "checks": ["Existing suites execute offline with no production paths or Keychain access.", "Proposed tests demonstrate a distinct failure mode before adding code."],
+      "dependencies": [],
+      "scope": "Research and specify the portable test contract. CI execution must not connect to the local publisher or upload catalogue artifacts.",
+      "risk": "medium"
+    },
+    {
+      "key": "RS-012",
+      "title": "Design media retention and storage accounting without losing review evidence",
+      "area": "clip-production",
+      "kind": "reliability",
+      "priority": 3,
+      "state": "research",
+      "agent_eligible": false,
+      "problem": "Source media, caches and multiple render versions accumulate on the Mac. The catalogue references files by path and hash, so indiscriminate cleanup can break reviews, publication jobs or the evidence behind decisions.",
+      "acceptance": [
+        "Classify source downloads, reusable transcripts, intermediate assets, exact published/reviewed renders and inspection evidence.",
+        "Define a read-only storage report and identify references from active jobs, approvals, reports and saved priority plans.",
+        "Propose retention tiers and an explicit quarantine/recovery period before any removal.",
+        "Treat source permissions and re-download availability as distinct from recoverability of exact rendered versions.",
+        "Prepare a dry-run implementation plan; research must not delete or move media."
+      ],
+      "allowed_paths": ["clip_pipeline/library.py", "scripts/", "tests/", "docs/"],
+      "checks": ["Read-only inventory with paths summarized without private artifact contents.", "No cache purge, file deletion, media move or source re-download."],
+      "dependencies": ["RS-002"],
+      "scope": "Research and a dry-run design only. A future retention tool requires an explicit affected-file list and recovery procedure.",
+      "risk": "medium"
+    }
+  ]
+}

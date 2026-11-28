@@ -1,0 +1,97 @@
+# Reel Studio development board and agent workflow
+
+This document defines the engineering workflow requested on 29 November 2026. The target is a local, open-source Vikunja board at **http://127.0.0.1:8880/** linked to the private GitHub repository **`dharmeshprataps/reel-studio`**. It manages development work; the live Reel catalogue and publisher keep their existing responsibilities.
+
+The local board is deployed at **http://127.0.0.1:8880/projects/2/12**, linked to the private [GitHub repository](https://github.com/dharmeshprataps/reel-studio). Twelve scoped issues and corresponding board cards are present. The **Reel Studio engineering queue** hourly heartbeat (`reel-studio-engineering-queue`) targets the dedicated **Reel Studio — Engineering Coordinator** task. Initial dispatch is gated until the source push and verification complete; actual worker results are recorded separately below. A configuration file or scheduled prompt alone does not prove agent work ran.
+
+## Systems and ownership
+
+| System | Record it owns |
+| --- | --- |
+| GitHub Issues | Canonical ticket scope, acceptance criteria, dependencies, agreed research, discussion and linked pull requests |
+| GitHub branches and pull requests | Exact code changes, implementation validation, review comments and merge history |
+| Local Vikunja board | Visual work stages and links to the corresponding GitHub issue/PR |
+| `data/development/queue.sqlite3` | Coordinator claims, role ownership, leases, attempts and durable handoff/review evidence |
+| `data/reel-library.sqlite3` | Existing sources, Reels, versions, reviews, publishing, analytics, insights and strategy records |
+| `config/development_backlog.json` | Portable initial ticket specification; an import artifact, not a second editable issue tracker |
+
+The engineering claim database is deliberately separate from the business catalogue. A development coordinator must not instantiate a publisher against a copied catalogue, read production credentials or modify operational records while claiming a ticket. The board's own application database is also separate; link engineering work to relevant Reel/report IDs when useful without copying private analytics or media into GitHub.
+
+GitHub is the scope and stage authority. Change a ticket's single `stage:*` label through GitHub or the board CLI; the next synchronization updates Vikunja. Board-only drag changes are reconciled to GitHub rather than granting execution permission. A coordinator checks the current issue, dependencies, explicit eligibility, allowed paths and its own durable claim before dispatch. Conflicting or missing state is surfaced for reconciliation instead of guessed.
+
+## Ticket and stage contract
+
+Each ticket has a stable key, area, kind, priority, problem, acceptance criteria, allowed paths, checks, dependencies, scope and risk. Operational work is explicitly identified. The initial backlog contains one low-risk documentation ticket in `ready`, with the other items in `research`; they are future work and not completed features.
+
+| Stage | Meaning and exit evidence |
+| --- | --- |
+| `inbox` | Captured request or discovered problem; check for duplicates and identify an owner |
+| `research` | Gather local evidence and primary-source documentation; produce options, limitations and a proposed scope |
+| `researched` | Research has been saved and linked; acceptance criteria and remaining decisions are explicit |
+| `ready` | Scope is accepted, dependencies are satisfied and agent eligibility is explicitly granted where applicable |
+| `doing` | A bounded implementation claim is held by one agent in an isolated branch/worktree |
+| `code_review` | A PR, exact head SHA, relevant checks and an implementation handoff are ready for an independent reviewer |
+| `changes_requested` | Review findings are linked to the reviewed head; an implementer must address or explain each finding |
+| `awaiting_merge` | Independent review and required checks pass for the current head; merge/deployment remains a separate decision |
+| `done` | Acceptance is met and completion is verified; a code ticket requires its intended merge, while a research-only ticket can close with accepted findings |
+| `blocked` | The concrete blocker, owner and next required input or external change are recorded |
+
+Use labels such as `agent:eligible`, a role/stage label and an area label to make selection inspectable. `agent:eligible` permits only the ticket's defined work. It does not authorize profile edits, publication, production migrations, permission changes, paid services or additional recurring tasks.
+
+## Multi-agent roles
+
+The coordinator owns queue reconciliation and dispatch. It does not act as the independent reviewer of work it implemented. It claims no more than **two workers at a time**, with **at most one implementation worker**. This keeps code edits coordinated and avoids a parallel load of heavy media/model jobs on the 16 GB Mac.
+
+The roles are:
+
+- **Researcher:** reproduce or investigate the problem, read applicable project rules, gather primary evidence using local sources and the user's local crawler, and refine an issue into a reviewable proposal. Research can create focused tickets under the authorized development scope after deduplication. It does not silently promote operational work to eligible implementation.
+- **Implementer:** claim one accepted ticket, create a dedicated branch/worktree, change only agreed paths, run relevant offline checks, commit and open a linked PR. Save a handoff naming the exact revision, checks, remaining risks and acceptance evidence.
+- **Reviewer:** inspect the PR's actual diff and acceptance criteria independently, verify its exact head SHA, run or assess meaningful checks and record findings. Any new commit invalidates the earlier review's applicability to the current head until reviewed again.
+- **Coordinator:** reconcile board/issues/claims, dispatch the appropriate role, record results and recovery state, and stop duplicate or conflicting work.
+
+A researcher may conclude that no code change is justified. A reviewer may request changes. Neither outcome is failure to meet an implementation quota. Preserve the reason and evidence instead of cycling the same unsupported idea through new tickets.
+
+## Recurring queue checks
+
+The intended cadence is **hourly**, using one existing-or-new development coordinator automation for this scope. It is separate from the Reel-review and reach-research schedules. Queue checking is not a second Instagram publisher or metrics collector.
+
+Each run should:
+
+1. Read the root rules, this workflow, the current queue configuration and the relevant work-area brief.
+2. Reconcile issue/board state and existing claims before creating or selecting work. Reuse stable ticket keys and provider IDs to avoid duplicate issues or board cards.
+3. Check active worker count, dependencies, eligibility, accepted scope and allowed paths. Claim atomically with an owner, role, token, expiry and attempt record.
+4. Start a separate role-specific agent or focused task with the issue URL and a bounded objective. An hourly check must not create a second worker for a still-valid claim.
+5. Keep the claim current while real work continues, then record exact artifacts, PR/head SHA and next stage. Explicitly record an error or concrete blocker when work cannot continue.
+6. Reconcile expired claims with actual task/branch/PR state before retrying. A timeout alone is not evidence that the prior worker stopped safely.
+7. Dispatch independent review for the current PR head. Move to `awaiting_merge` only when the exact reviewed head satisfies the required evidence.
+
+No automatic merge, deployment, production database migration, service restart or live publisher/profile action is enabled by this workflow. Such work needs its own accepted scope and the applicable project/user authorization. Do not solve a queue blockage by bypassing publication gates or copying production secrets into an agent worktree.
+
+## Isolation and review evidence
+
+The live workspace contains media, OAuth callback material and the catalogue. The GitHub repository and agent worktrees must contain the portable source/configuration examples only. Ignore local databases, backups, caches, generated media, credential files, environment files and private runtime reports. Never stage an entire live workspace without checking the actual included files.
+
+Tests use temporary catalogues, fixture media and fake providers/credentials. Documentation-only work normally needs a focused diff and link/content review rather than an implementation-mirroring test. Keep heavy model/download/render checks separate unless the ticket requires them.
+
+Every code review records the issue, PR, commit SHA, reviewer role identity, relevant checks, findings and decision. An implementation's own passing checks are useful evidence; they do not substitute for independent review. A new head SHA needs a new review decision. Research citations retain source URLs, retrieval dates and limitations.
+
+## Board deployment choice
+
+Vikunja is an AGPLv3 application with its API and frontend bundled in one deployable image. Its official SQLite example persists `/db/vikunja.db` and `/app/vikunja/files`; use separate volumes and bind the web port to loopback. The chosen release is **2.8.0**, with the image pinned to its immutable digest in deployment configuration. Do not reconfigure the existing Firecrawl VM or expose a public listener merely to receive GitHub webhooks.
+
+The GitHub connection can use outbound authenticated polling and explicit issue/PR links. Native two-way GitHub synchronization is not claimed. A connector must preserve issue identity, record sync failures and reconcile conflicts without replacing the canonical issue's scope. Credentials belong in an appropriate local credential store or restricted runtime secret location, excluded from GitHub and ordinary logs.
+
+Official references inspected for setup:
+
+- [Vikunja installation](https://vikunja.io/docs/installing/): bundled API/frontend and single-container deployment.
+- [SQLite Docker example](https://vikunja.io/docs/full-docker-example/#sqlite): persistent database/files and container configuration.
+- [API v2](https://vikunja.io/docs/api-v2/): current API, runtime OpenAPI specification and conditional requests; use the deployed instance's exact API specification.
+- [Vikunja 2.8.0 release](https://github.com/go-vikunja/vikunja/releases/tag/v2.8.0).
+- [Vikunja license](https://github.com/go-vikunja/vikunja/blob/v2.8.0/LICENSE).
+- [CLI, dump and restore](https://vikunja.io/docs/cli/): operational backup/restore facilities; a backup command is not a scheduled backup policy.
+
+## Handoff and completion
+
+Record the actual board project/view URLs, GitHub issue/PR IDs, automation ID and evidence bundle after bootstrap verification. Update the relevant area brief and `docs/CURRENT_STATE.md` when material development work is completed. The GitHub issue, PR and coordinator record must agree about the exact result and next action.
+
+Existing business operations keep their own records and permissions. The user-facing strategy ledger remains immutable, review approvals remain version-bound, and the existing five-slot Instagram schedule remains separate from engineering automation.

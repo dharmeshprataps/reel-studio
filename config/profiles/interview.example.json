@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "name": "my-interview-camera",
+  "speaker_name": "Answer speaker",
+  "show": "Show name",
+  "publisher": "Publisher name",
+  "language": "en",
+  "template_version": "qa-v2-reference",
+  "crop": null,
+  "rights": {
+    "status": "unverified",
+    "evidence": "Record the actual source permission here when available."
+  }
+}

@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Python and browser-unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Check that runtime data is excluded
+        shell: bash
+        run: |
+          python - <<'PY'
+          import fnmatch
+          import subprocess
+
+          paths = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+          prefixes = ("data/", ".codex-attachments/", "output/", "outputs/", "media/",
+                      ".cache/", ".venv/", "ops/local/", "ops/runtime/", "ops/state/",
+                      "ops/vendor/", "vendor/", ".worktrees/", ".agent-runtime/", "secrets/", ".secrets/")
+          names = {"config/instagram_editorial.json", "subprojects/chats.json", ".netrc"}
+          suffixes = (".pem", ".key", ".p12", ".pfx", ".crt", ".cer", ".sqlite", ".sqlite3",
+                      ".sqlite-wal", ".sqlite-shm", ".sqlite-journal", ".sqlite3-wal", ".sqlite3-shm",
+                      ".sqlite3-journal", ".db", ".db-wal", ".db-shm", ".db-journal",
+                      ".mp4", ".mov", ".mkv", ".webm", ".wav", ".mp3", ".m4a", ".flac",
+                      ".local.json", ".local.yaml", ".local.yml", ".local.toml", ".local.php")
+          patterns = ("subprojects/*/reports/*", "subprojects/*/sources/*",
+                      "subprojects/*/experiments/*.jsonl", "config/*.local.*", "config/*secrets*.*")
+          rejected = [path for path in paths if path and (
+              path.startswith(prefixes) or path in names or path.endswith(suffixes)
+              or any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+              or (path.rsplit("/", 1)[-1].startswith(".env")
+                  and path.rsplit("/", 1)[-1] != ".env.example"))]
+          if rejected:
+              raise SystemExit("Runtime or credential files must not be tracked:\n" + "\n".join(rejected))
+          PY
+      - name: Install rendering test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg fonts-dejavu-core
+          python -m pip install -e '.[render]'
+          python -m pip check
+      - name: Run Python tests
+        run: python -m unittest discover -s tests -v
+      - name: Run JavaScript tests
+        run: node --test tests/*.mjs
+
+# Tests use temporary catalogues and mocked provider calls. Do not add Meta,
+# Instagram, production database, Keychain or board-service credentials here.

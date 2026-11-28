@@ -1,0 +1,58 @@
+name: Research question
+description: Investigate a bounded question and record evidence for an implementation or strategy decision.
+title: "[Research] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Research must answer a decision, preserve source dates and limitations, and distinguish observations from interpretation. Use the project's local Firecrawl workflow for public-web research. Research does not itself authorize production changes.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Work area
+      options:
+        - Project Hub
+        - Clip Production
+        - Library and Review
+        - Publishing and Reliability
+        - Analytics and Insights
+        - Reach Research
+        - Board and Agent Operations
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: Research question and decision
+      description: What question needs answering, and which concrete decision will the answer support?
+    validations:
+      required: true
+  - type: textarea
+    id: existing
+    attributes:
+      label: Existing evidence and prior decisions
+      description: Link earlier tickets, report/recommendation/plan IDs, snapshots or official documentation. Explain the knowledge gap and avoid repeating completed research.
+    validations:
+      required: true
+  - type: textarea
+    id: method
+    attributes:
+      label: Method and boundaries
+      description: Specify sources, freshness window, comparisons, effort bounds and unavailable evidence. Prefer primary sources for technical research. Do not silently replace unavailable local retrieval with a hosted provider.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria and deliverable
+      description: Define the evidence-backed answer, dated sources, limitations, recommended next action and registration/read-back where the knowledge workflow applies.
+      placeholder: "- [ ] Save a dated conclusion with sources and explicit uncertainties."
+    validations:
+      required: true
+  - type: textarea
+    id: followup
+    attributes:
+      label: Implementation handoff and stop rule
+      description: Identify the dependent implementation ticket or the evidence needed to create one. State when to report inconclusive or blocked rather than repeating the same search.
+    validations:
+      required: true
