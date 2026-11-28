@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from clip_pipeline.development_board import DEFAULT_CONFIG, load_config, set_stage, sync, gh_api
+from clip_pipeline.development_board import DEFAULT_CONFIG, load_config, set_stage, sync, gh_api, issue_stage
 from clip_pipeline.development_queue import DevelopmentQueue, DevelopmentQueueError, _safe_json
 
 STATE = ROOT / 'data/development'
@@ -79,6 +79,72 @@ def latest_implementation(manifest):
                  if r['stage']=='implementation' and r['state']=='completed'),None)
 
 
+def flush_started(queue, config):
+    """Publish saved worker bindings without undoing a human's stage decision.
+
+    A missing worker ID on a running claim also recovers a crash between the
+    durable queue bind and its manifest update. Existing legacy bound manifests
+    can be retried by binding the same worker again.
+    """
+    output=[]
+    for path in sorted((STATE/'runs').glob('*/claim.json')):
+        manifest=json.loads(path.read_text())
+        if not manifest.get('stage_sync_pending') and (manifest.get('worker_id') or 'stage_sync_pending' in manifest):
+            continue
+        ticket=queue.get_ticket(manifest['ticket_key'])
+        run=next((r for r in (ticket or {}).get('runs',[]) if r['run_id']==manifest['run_id']),None)
+        if not run or run['state'] not in ('running','dispatching','uncertain'):
+            manifest.update(stage_sync_pending=False,stage_sync={'state':'obsolete','reason':'The bound run is no longer active'})
+            write(path,manifest,private=True)
+            continue
+        if run['state']!='running' or not run.get('thread_id'):
+            continue
+        if manifest.get('worker_id') and manifest['worker_id']!=run['thread_id']:
+            manifest.update(stage_sync_pending=False,stage_sync={'state':'obsolete','reason':'Another worker owns the saved run'})
+            write(path,manifest,private=True)
+            continue
+        desired={'research':'research','implementation':'doing','review':'code_review'}[run['stage']]
+        manifest.update(worker_id=run['thread_id'],stage_sync_pending=True,
+                        stage_sync={'state':'pending','stage':desired})
+        write(path,manifest,private=True)
+        number=int(manifest['ticket_key'].rsplit('#',1)[1])
+        try:
+            issue=gh_api('GET',f'repos/{config["repository"]}/issues/{number}')
+            remote=issue_stage(issue)
+            original=manifest.get('ticket',{}).get('state')
+            if remote not in (original,desired) or issue['state'].lower()=='closed':
+                manifest['stage_sync']={'state':'held','stage':desired,'observed_stage':remote,
+                                        'reason':'External stage changed; reconcile without resetting the human decision'}
+            else:
+                if remote!=desired:
+                    set_stage(config,number,desired)
+                # Move the visible board after GitHub has the bound stage.
+                # A board failure leaves this same fenced intent retryable.
+                sync(config,queue)
+                manifest.update(stage_sync_pending=False,stage_sync={'state':'synced','stage':desired})
+        except (RuntimeError,OSError,subprocess.SubprocessError):
+            manifest['stage_sync']={'state':'pending','stage':desired,
+                                    'reason':'Start-stage publication failed; the existing worker remains bound'}
+        write(path,manifest,private=True)
+        output.append({'run_id':manifest['run_id'],'ticket':manifest['ticket_key'],**manifest['stage_sync']})
+    return output
+
+
+def bind_worker(queue, config, path, worker_id):
+    """Bind first, then durably publish that same worker's visible stage."""
+    path=Path(path).resolve()
+    if not path.is_relative_to(STATE/'runs') or path.name!='claim.json':
+        raise ValueError('Require a saved coordinator claim manifest')
+    manifest=json.loads(path.read_text())
+    result=queue.bind(manifest['run_id'],manifest['token'],worker_id)
+    manifest.update(worker_id=worker_id,stage_sync_pending=True,
+                    stage_sync={'state':'pending','stage':result['stage']})
+    write(path,manifest,private=True)
+    published=flush_started(queue,config)
+    current=next((item for item in published if item['run_id']==manifest['run_id']),None)
+    return {**result,'stage_sync':current or json.loads(path.read_text()).get('stage_sync')}
+
+
 def flush(queue, config):
     output=[]
     for path in sorted((STATE/'outbox').glob('*.json')):
@@ -127,8 +193,11 @@ def flush(queue, config):
     return output
 
 
-def plan(queue, config, limit=2):
+def plan(queue, config, limit=2, stage=None):
+    if type(limit) is not int or not 1<=limit<=2 or stage not in (None,'research','implementation','review'):
+        raise ValueError('Require a worker limit of 1 or 2 and a valid optional stage')
     flush(queue,config)
+    start_sync=flush_started(queue,config)
     synchronized=sync(config,queue)
     warned_keys={item['ticket_key'] for item in synchronized if item.get('sync_warnings')}
     candidates=[]
@@ -137,10 +206,10 @@ def plan(queue, config, limit=2):
     for ticket in queue.list_tickets():
         if not ticket['eligible'] or ticket['ticket_key'] in active_keys or ticket['ticket_key'] in warned_keys:
             continue
-        stage={'inbox':'research','research':'research','ready':'implementation',
-               'changes_requested':'implementation','code_review':'review'}.get(ticket['state'])
-        if stage:
-            candidates.append(({'review':0,'implementation':1,'research':2}[stage],ticket['metadata'].get('priority',3),ticket,stage))
+        candidate_stage={'inbox':'research','research':'research','ready':'implementation',
+                         'changes_requested':'implementation','code_review':'review'}.get(ticket['state'])
+        if candidate_stage and (stage is None or candidate_stage==stage):
+            candidates.append(({'review':0,'implementation':1,'research':2}[candidate_stage],ticket['metadata'].get('priority',3),ticket,candidate_stage))
     output=[]
     for _,_,ticket,stage in sorted(candidates,key=lambda x:(x[0],x[1],x[2]['ticket_key'])):
         if len(output)>=limit:
@@ -156,7 +225,7 @@ def plan(queue, config, limit=2):
         path=run_dir/'claim.json'; write(path,manifest,private=True)
         output.append({'run_id':claim['run_id'],'ticket':ticket['ticket_key'],'stage':stage,
                        'manifest':str(path),'agent_id':identifier})
-    return {'claims':output,'queue':queue.status()}
+    return {'claims':output,'queue':queue.status(),'start_sync':start_sync}
 
 
 def prepare_checkout(manifest, config=None):
@@ -199,14 +268,16 @@ def prepare_checkout(manifest, config=None):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     s=p.add_subparsers(dest='action',required=True)
-    s.add_parser('plan'); s.add_parser('flush'); s.add_parser('status')
+    c=s.add_parser('plan'); c.add_argument('--limit',type=int,choices=(1,2),default=2)
+    c.add_argument('--stage',choices=('research','implementation','review'))
+    s.add_parser('flush'); s.add_parser('status')
     c=s.add_parser('checkout'); c.add_argument('manifest')
     c=s.add_parser('bind'); c.add_argument('manifest'); c.add_argument('worker_id')
     c=s.add_parser('finish'); c.add_argument('manifest'); c.add_argument('result')
     args=p.parse_args(); queue=store(); config=load_config()
     with locked():
-        if args.action=='plan': result=plan(queue,config)
-        elif args.action=='flush': result={'sent':flush(queue,config),'synced':len(sync(config,queue))}
+        if args.action=='plan': result=plan(queue,config,args.limit,args.stage)
+        elif args.action=='flush': result={'sent':flush(queue,config),'starts':flush_started(queue,config),'synced':len(sync(config,queue))}
         elif args.action=='status': result=queue.status()
         else:
             path=Path(args.manifest).resolve()
@@ -217,8 +288,7 @@ def main():
                 manifest=prepare_checkout(manifest,config); write(path,manifest,private=True)
                 result={k:manifest[k] for k in ('run_id','workspace','branch','stage')}
             elif args.action=='bind':
-                result=queue.bind(manifest['run_id'],manifest['token'],args.worker_id)
-                manifest['worker_id']=args.worker_id; write(path,manifest,private=True)
+                result=bind_worker(queue,config,path,args.worker_id)
             else:
                 payload=json.loads(Path(args.result).read_text())
                 if not isinstance(payload,dict):

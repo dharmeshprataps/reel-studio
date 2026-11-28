@@ -259,5 +259,67 @@ class DevelopmentDispatchTests(unittest.TestCase):
         self.assertEqual(self.completed_events(),1)
         self.set_stage.assert_not_called()
 
+    def test_binding_publishes_doing_and_preserves_a_later_human_hold(self):
+        ticket=self.ticket()
+        run=self.queue.claim(ticket['ticket_key'],'implementation','implementer')
+        path=self.state/'runs'/run['run_id']/'claim.json'
+        dispatch.write(path,{**run,'ticket':ticket},private=True)
+        issue={'state':'open','labels':[{'name':'stage:ready'}]}
+        with patch.object(dispatch,'gh_api',return_value=issue):
+            bound=dispatch.bind_worker(self.queue,self.config,path,'actual-worker')
+        self.assertEqual(bound['state'],'running')
+        self.assertEqual(bound['thread_id'],'actual-worker')
+        self.assertEqual(bound['stage_sync']['state'],'synced')
+        self.set_stage.assert_called_once_with(self.config,1,'doing')
+        self.sync.assert_called_once_with(self.config,self.queue)
+        saved=json.loads(path.read_text())
+        self.assertFalse(saved['stage_sync_pending'])
+        self.set_stage.reset_mock();self.sync.reset_mock()
+        issue['labels']=[{'name':'stage:blocked'}]
+        with patch.object(dispatch,'gh_api',return_value=issue):
+            held=dispatch.bind_worker(self.queue,self.config,path,'actual-worker')
+        self.assertEqual(held['stage_sync']['state'],'held')
+        self.assertTrue(json.loads(path.read_text())['stage_sync_pending'])
+        self.set_stage.assert_not_called();self.sync.assert_not_called()
+        with self.assertRaisesRegex(DevelopmentQueueError,'another worker'):
+            dispatch.bind_worker(self.queue,self.config,path,'different-worker')
+        self.assertEqual(self.queue.status()['active_runs'][0]['thread_id'],'actual-worker')
+
+    def test_binding_http_failure_leaves_same_worker_and_recoverable_stage_intent(self):
+        ticket=self.ticket()
+        run=self.queue.claim(ticket['ticket_key'],'implementation','implementer')
+        path=self.state/'runs'/run['run_id']/'claim.json'
+        dispatch.write(path,{**run,'ticket':ticket},private=True)
+        def unavailable(*args):
+            saved=json.loads(path.read_text())
+            self.assertTrue(saved['stage_sync_pending'])
+            self.assertEqual(saved['worker_id'],'actual-worker')
+            self.assertEqual(self.queue.status()['active_runs'][0]['state'],'running')
+            raise RuntimeError('Simulated HTTP interruption')
+        with patch.object(dispatch,'gh_api',side_effect=unavailable):
+            bound=dispatch.bind_worker(self.queue,self.config,path,'actual-worker')
+        self.assertEqual(bound['stage_sync']['state'],'pending')
+        self.assertEqual(self.queue.status()['active_runs'][0]['thread_id'],'actual-worker')
+        self.assertTrue(json.loads(path.read_text())['stage_sync_pending'])
+        self.set_stage.assert_not_called()
+        issue={'state':'open','labels':[{'name':'stage:ready'}]}
+        with patch.object(dispatch,'gh_api',return_value=issue):
+            recovered=dispatch.flush_started(self.queue,self.config)
+        self.assertEqual(recovered[0]['state'],'synced')
+        self.assertFalse(json.loads(path.read_text())['stage_sync_pending'])
+        self.assertEqual(len(self.queue.status()['active_runs']),1)
+        self.set_stage.assert_called_once_with(self.config,1,'doing')
+
+    def test_review_only_plan_does_not_claim_extra_research_or_implementation(self):
+        self.ticket()
+        implemented=self.queue.claim('owner/reel-studio#1','implementation','implementer')
+        self.queue.bind(implemented['run_id'],implemented['token'],'implementation-worker')
+        self.queue.complete(implemented['run_id'],implemented['token'],{'head_sha':self.head,'pr_url':'https://github.com/owner/reel-studio/pull/7'})
+        self.ticket(2,state='inbox');self.ticket(3)
+        planned=self.command('plan','--stage','review','--limit','1')
+        self.assertEqual([(item['ticket'],item['stage']) for item in planned['claims']],[('owner/reel-studio#1','review')])
+        self.assertEqual(self.queue.get_ticket('owner/reel-studio#2')['runs'],[])
+        self.assertEqual(self.queue.get_ticket('owner/reel-studio#3')['runs'],[])
+
 
 if __name__=='__main__':unittest.main()
