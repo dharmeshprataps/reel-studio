@@ -100,6 +100,28 @@ class DevelopmentBoardTests(unittest.TestCase):
         self.assertNotIn('do-not-disclose',str(caught.exception));self.assertIn('HTTP 302',str(caught.exception))
         self.assertEqual(board.opener.open.call_count,1)
 
+    def test_not_modified_is_a_noop_only_for_idempotent_updates(self):
+        board=Board(self.config,keys=Mock());board.token='private-test-token'
+        board.opener=Mock()
+        for method in ('PUT','PATCH','POST','GET'):
+            board.opener.open.side_effect=HTTPError('http://127.0.0.1:8880/api/v2/tasks/1',304,'Not Modified',{},io.BytesIO(b'private response'))
+            if method in ('PUT','PATCH'):
+                self.assertIsNone(board.request(method,'/tasks/1',{'title':'unchanged'}))
+            else:
+                with self.assertRaisesRegex(RuntimeError,'HTTP 304'):
+                    board.request(method,'/tasks/1',{'title':'unchanged'})
+
+    def test_existing_project_bootstrap_retains_ids_for_noop_updates(self):
+        board=Board(self.config,keys=Mock())
+        project={'id':1,'identifier':'REEL'}
+        view={'id':2,'view_kind':'kanban','title':'Kanban','bucket_configuration_mode':'manual'}
+        from clip_pipeline.development_board import TITLES
+        buckets=[{'id':index+1,'title':TITLES[stage],'count':0} for index,stage in enumerate(STAGES)]
+        board.list=Mock(side_effect=[[project],[view],buckets]);board.request=Mock(return_value=None)
+        result=board.ensure_project()
+        self.assertEqual(result['buckets'],dict(zip(STAGES,range(1,len(STAGES)+1))))
+        self.assertEqual(len([c for c in board.request.call_args_list if c.args[0]=='POST']),0)
+
     def test_repeated_sync_creates_one_card_and_preserves_descriptive_scope(self):
         first=self.sync();second=self.sync()
         self.assertEqual(len(FakeBoard.tasks),1)
