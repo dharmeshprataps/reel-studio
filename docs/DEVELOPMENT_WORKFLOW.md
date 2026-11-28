@@ -48,16 +48,35 @@ Use labels such as `agent:eligible`, a role/stage label and an area label to mak
 
 ## Multi-agent roles
 
-The coordinator owns queue reconciliation and dispatch. It does not act as the independent reviewer of work it implemented. It claims no more than **two workers at a time**, with **at most one implementation worker**. This keeps code edits coordinated and avoids a parallel load of heavy media/model jobs on the 16 GB Mac.
+The coordinator owns queue reconciliation and dispatch. It delegates ticket intake, formal research, implementation and review to distinct actual sub-agent identities for each ticket; it does not perform those worker stages itself. It claims no more than **two workers at a time**, with **at most one implementation worker**. This keeps code edits coordinated and avoids a parallel load of heavy media/model jobs on the 16 GB Mac.
 
 The roles are:
 
-- **Researcher:** reproduce or investigate the problem, read applicable project rules, gather primary evidence using local sources and the user's local crawler, and refine an issue into a reviewable proposal. Research can create focused tickets under the authorized development scope after deduplication. It does not silently promote operational work to eligible implementation.
+- **Ticket intake agent:** read the request, deduplicate and create or genuinely adopt the scoped issue. Record its actual agent identity, `created` versus `adopted` provenance, evidence and resource handoff. Basic intake is not formal technical research; do not research, implement or review the same ticket. A shared GitHub author is not creator-agent proof.
+- **Researcher:** reproduce or investigate the problem, read applicable project rules, gather primary evidence using local sources and the user's local crawler, and refine an issue into a reviewable proposal. Research may identify follow-up candidates; a different intake agent creates their scoped tickets after deduplication. It does not silently promote operational work to eligible implementation.
 - **Implementer:** claim one accepted ticket, create a dedicated branch/worktree, change only agreed paths, run relevant offline checks, commit and open a linked PR. Save a handoff naming the exact revision, checks, remaining risks and acceptance evidence.
 - **Reviewer:** inspect the PR's actual diff and acceptance criteria independently, verify its exact head SHA, run or assess meaningful checks and record findings. Any new commit invalidates the earlier review's applicability to the current head until reviewed again.
 - **Coordinator:** reconcile board/issues/claims, dispatch the appropriate role, record results and recovery state, and stop duplicate or conflicting work.
 
 A researcher may conclude that no code change is justified. A reviewer may request changes. Neither outcome is failure to meet an implementation quota. Preserve the reason and evidence instead of cycling the same unsupported idea through new tickets.
+
+## Role receipts and resource handoffs
+
+[DEC-0004](decisions/0004-distinct-role-agents.md) records the user's accepted separation rule. A completed, bound research run for the material issue scope is required before a new implementation. Its run ID is pinned in the implementation dispatch; ordinary code-SHA rework keeps that pin, while a changed scope needs fresh research. Actual `thread_id` values are compared at binding and recovery across all recorded roles, including failed/retried attempts. Same-role bounded implementation rework may retain its owner.
+
+The intake receipt has `version: 1`, actual `agent_id`, `operation` (`created` or `adopted`), `evidence_ref` and `resources_ref`. A dedicated intake agent supplies it in the issue contract or registers it for an existing ticket using:
+
+```text
+python scripts/reel_development_dispatch.py intake OWNER/REPO#NUMBER RECEIPT_JSON
+```
+
+Registration is append-only and idempotent for the same receipt; conflicting provenance is rejected. `adopted` records real current intake of unknown legacy provenance, never a claim to historical authorship. Sync cannot erase or silently replace the managed receipt. This command does not change stage, eligibility or old claims, and does not grant automatic execution to manual tasks.
+
+Every new manifest indexes issue/scope, source and isolated workspace, operating rules, area brief, decisions/resources/skills and prior-stage artifacts/identities. Its local-availability observations are dated preparation evidence. Workers inherit currently available tools and discover needed connectors/CLIs; report unavailable resources honestly rather than claiming that the manifest granted access. New-policy results require `resource_usage` with nonempty `used`, plus `unavailable` and `limitations` lists; research also supplies an `artifact` reference. These receipts are evidence references, not copied credentials or raw private logs.
+
+Before a new queue plan, run `python scripts/reel_development_dispatch.py capabilities` and require `role_policy_version: 1`. This preflight does not open the ledger, configuration or credentials. An older source checkout that lacks it must report the deployment gap and hold new claims; do not silently use the old planner. Existing active/uncertain dispatches keep their original recovery behavior. Legacy completed work remains historical evidence; new claims with missing receipts/research surface blockers, and new review cannot relabel a pre-policy implementation as compliant. No bulk adoption, provenance backfill or state reset is performed.
+
+Manual content/operational work follows the same separate-agent handoffs using local evidence. It remains outside automatic engineering dispatch even when stray eligibility labels are present. Four distinct roles do not require four concurrent heavy workers: preserve the existing two-worker/one-implementer limits.
 
 ## Recurring queue checks
 
@@ -66,7 +85,7 @@ The intended cadence is **hourly**, using one existing-or-new development coordi
 Each run should:
 
 1. Read the root rules, this workflow, the current queue configuration and the relevant work-area brief.
-2. Reconcile issue/board state and existing claims before creating or selecting work. Reuse stable ticket keys and provider IDs to avoid duplicate issues or board cards.
+2. Verify supported role-policy capabilities before any new plan. Reconcile issue/board state and existing claims; delegate ticket creation/adoption to a dedicated intake child before formal research or implementation. Reuse stable ticket keys and provider IDs to avoid duplicate issues or board cards.
 3. Check active worker count, dependencies, eligibility, accepted scope and allowed paths. Claim atomically with an owner, role, token, expiry and attempt record.
 4. Start a separate role-specific agent or focused task with the issue URL and a bounded objective. An hourly check must not create a second worker for a still-valid claim.
 5. Keep the claim current while real work continues, then record exact artifacts, PR/head SHA and next stage. Explicitly record an error or concrete blocker when work cannot continue.
