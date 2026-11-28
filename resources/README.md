@@ -18,6 +18,9 @@ All initial entries were read through Dharmesh's local crawler on **29 November 
 | RES-006 | [GitHub pull requests](https://docs.github.com/en/pull-requests/reference/pull-requests) | Proposed changes, diffs, checks and review |
 | RES-007 | [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) | Narrow role definitions and parent/child coordination; actual available tools determine this session's capabilities |
 | RES-008 | [Vikunja CLI](https://vikunja.io/docs/cli/) | Health diagnosis, dump and restore facilities |
+| RES-009 | [SQLite Online Backup API](https://www.sqlite.org/backup.html) | Consistent individual-database snapshots and contention limits; added from RS-002 research |
+
+The first engineering research handoff is summarized in [backup and isolated recovery notes](engineering/backup-recovery.md). It is a proposal with disposable-fixture evidence, not an installed backup policy.
 
 ## Maintenance rules
 

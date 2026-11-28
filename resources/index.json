@@ -113,7 +113,21 @@
       "applicability": "Local health, dump and restoration planning for the board.",
       "summary": "The CLI provides health diagnosis plus dump and restore operations. Container commands use the application binary inside the running container.",
       "supports": ["DEC-0001", "RS-002"],
-      "limitations": "A supported command is not proof that a backup policy or restoration drill has been implemented."
+      "limitations": "A supported command is not proof that a backup policy or restoration drill has been implemented. Native dumps include configuration, so an ordinary credential-free archive needs an explicit export design."
+    },
+    {
+      "id": "RES-009",
+      "title": "SQLite Online Backup API",
+      "url": "https://www.sqlite.org/backup.html",
+      "publisher": "SQLite",
+      "kind": "official_documentation",
+      "retrieved_on": "2026-11-29",
+      "retrieval": "local_firecrawl",
+      "read_status": "completed",
+      "applicability": "RS-002 backup and isolated recovery design.",
+      "summary": "The online backup API creates a consistent database snapshot with incremental copying. Write contention and restart limits require an explicit completion deadline.",
+      "supports": ["RS-002"],
+      "limitations": "Consistency applies to a database; it does not establish one atomic recovery point across media files, several databases, GitHub and running workers. Fixture results do not establish production recovery readiness."
     }
   ]
 }

@@ -2,7 +2,7 @@
 
 This document defines the engineering workflow requested on 29 November 2026. The target is a local, open-source Vikunja board at **http://127.0.0.1:8880/** linked to the private GitHub repository **`dharmeshprataps/reel-studio`**. It manages development work; the live Reel catalogue and publisher keep their existing responsibilities.
 
-The local board is deployed at **http://127.0.0.1:8880/projects/2/12**, linked to the private [GitHub repository](https://github.com/dharmeshprataps/reel-studio). Twelve scoped issues and corresponding board cards are present. The **Reel Studio engineering queue** hourly heartbeat (`reel-studio-engineering-queue`) targets the dedicated **Reel Studio — Engineering Coordinator** task. Initial dispatch is gated until the source push and verification complete; actual worker results are recorded separately below. A configuration file or scheduled prompt alone does not prove agent work ran.
+The local board is deployed at **http://127.0.0.1:8880/projects/2/12**, linked to the private [GitHub repository](https://github.com/dharmeshprataps/reel-studio). Twelve scoped issues and corresponding board cards are present. The **Reel Studio engineering queue** hourly heartbeat (`reel-studio-engineering-queue`) targets the dedicated **Reel Studio — Engineering Coordinator** task. The runtime gate is enabled. The first real implementation and independent-review handoff passed as recorded below; a scheduled prompt alone is not completion evidence.
 
 ## Systems and ownership
 
@@ -95,3 +95,11 @@ Official references inspected for setup:
 Record the actual board project/view URLs, GitHub issue/PR IDs, automation ID and evidence bundle after bootstrap verification. Update the relevant area brief and `docs/CURRENT_STATE.md` when material development work is completed. The GitHub issue, PR and coordinator record must agree about the exact result and next action.
 
 Existing business operations keep their own records and permissions. The user-facing strategy ledger remains immutable, review approvals remain version-bound, and the existing five-slot Instagram schedule remains separate from engineering automation.
+
+### Verified first handoff — 29 November 2026 IST
+
+- [Issue #1 / RS-001](https://github.com/dharmeshprataps/reel-studio/issues/1) produced [draft PR #13](https://github.com/dharmeshprataps/reel-studio/pull/13), changing only the stale README paragraph. Implementation run `eea37b90eb7d4903b84fd7d4f7a18fee` was bound to `/root/readme_implementation` in an isolated branch.
+- A different `/root/readme_independent_review` agent inspected the actual diff and acceptance criteria at full head `073547ec88d5f06cc7785b83bf79bfdc1b7a1438`. Review run `ed88ea4c2e2f4951aaab5db7b9c5d9de` recorded an approved verdict; the attributed [review comment](https://github.com/dharmeshprataps/reel-studio/pull/13#issuecomment-7245258221) explicitly distinguishes an agent verdict from a GitHub approval by another account. The ticket is **Awaiting merge**; it was not merged or deployed.
+- [PR CI](https://github.com/dharmeshprataps/reel-studio/actions/runs/46185784878) passed at that head. Initial main and the two setup-fix commits also passed CI; latest verified setup run [46186115251](https://github.com/dharmeshprataps/reel-studio/actions/runs/46186115251) covers `8d7e5076a191db24d47385c39f320989341433d2`.
+- The first sweep also completed separate backup research for [issue #2](https://github.com/dharmeshprataps/reel-studio/issues/2#issuecomment-7245275547), run `e7a0b1d5badb46eb822eb0b733775303`. Three disposable-fixture database restores passed integrity/relationship/hash checks; the ticket is **Researched** for triage. [Curated notes](../resources/engineering/backup-recovery.md) preserve the proposal and limits. This does not install a production backup system.
+- A real repeated synchronization exposed HTTP 304 on an already-applied Vikunja update. The connector now treats only PUT/PATCH 304 as a no-op, retains existing bucket identities, and replays the same saved outcome. Focused regression tests and an independent review passed; no replacement implementation worker was created.
