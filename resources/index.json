@@ -14,7 +14,9 @@
       "read_status": "completed",
       "applicability": "Self-hosted Vikunja deployment; check release-specific behavior.",
       "summary": "The API and frontend are bundled in one deployable binary or container. SQLite is a supported small-installation backend.",
-      "supports": ["DEC-0001"],
+      "supports": [
+        "DEC-0001"
+      ],
       "limitations": "Documentation may evolve independently of the pinned installed release."
     },
     {
@@ -28,7 +30,9 @@
       "read_status": "completed",
       "applicability": "Single-container local board with separate persistent database and files volumes.",
       "summary": "The official SQLite example persists /db/vikunja.db and /app/vikunja/files and configures the service URL. Our deployment binds its web port to loopback.",
-      "supports": ["DEC-0001"],
+      "supports": [
+        "DEC-0001"
+      ],
       "limitations": "The example's publication defaults must be adapted to the project's local-only deployment. A volume is not an independent backup."
     },
     {
@@ -42,7 +46,9 @@
       "read_status": "completed",
       "applicability": "New board integration using the installed instance's /api/v2/openapi.json.",
       "summary": "API v2 documents standard REST verbs, scoped token or JWT authentication, pagination and conditional requests. The installed runtime exposes its own OpenAPI specification.",
-      "supports": ["DEC-0001"],
+      "supports": [
+        "DEC-0001"
+      ],
       "limitations": "Use the deployed instance's exact schema. The public demo's full specification exceeded the crawler's inline limit and was not used as complete endpoint evidence."
     },
     {
@@ -56,7 +62,9 @@
       "read_status": "completed",
       "applicability": "Chosen board release at setup.",
       "summary": "The stable release identity is v2.8.0. Container manifest inspection also verified an ARM64 image and the immutable multi-architecture digest used for pinning.",
-      "supports": ["DEC-0001"],
+      "supports": [
+        "DEC-0001"
+      ],
       "limitations": "A verified release identity does not establish that deployment, database migration or integration has succeeded."
     },
     {
@@ -70,7 +78,9 @@
       "read_status": "completed",
       "applicability": "Canonical engineering ticket scope, discussion, acceptance criteria and dependencies.",
       "summary": "Issues support planning, discussing and tracking tasks, bugs and ideas. Linked sub-issues can express a larger work breakdown.",
-      "supports": ["DEC-0001"],
+      "supports": [
+        "DEC-0001"
+      ],
       "limitations": "Our eligibility, claim and stage policy is a project workflow, not a guarantee supplied by GitHub Issues."
     },
     {
@@ -84,7 +94,9 @@
       "read_status": "completed",
       "applicability": "Implementation branches, diffs, checks and review evidence.",
       "summary": "Pull requests propose changes and gather discussion, commits, checks and the actual diff for review before a merge decision.",
-      "supports": ["DEC-0001"],
+      "supports": [
+        "DEC-0001"
+      ],
       "limitations": "Independent role review and exact-head evidence must be enforced by our coordinator policy; an open PR alone does not establish approval or successful deployment."
     },
     {
@@ -98,7 +110,9 @@
       "read_status": "completed",
       "applicability": "Narrow researcher, implementer and reviewer roles under a coordinating parent.",
       "summary": "The documentation describes role-specific agent configurations, spawning defaults and bounded concurrent agent threads. This project's running tool inventory and limits remain the authority for available actions.",
-      "supports": ["DEC-0001"],
+      "supports": [
+        "DEC-0001"
+      ],
       "limitations": "Reading the guide does not enable unavailable tools or create a recurring task. A recurring run must separately verify actual worker dispatch and completion."
     },
     {
@@ -112,8 +126,75 @@
       "read_status": "completed",
       "applicability": "Local health, dump and restoration planning for the board.",
       "summary": "The CLI provides health diagnosis plus dump and restore operations. Container commands use the application binary inside the running container.",
-      "supports": ["DEC-0001", "RS-002"],
-      "limitations": "A supported command is not proof that a backup policy or restoration drill has been implemented."
+      "supports": [
+        "DEC-0001",
+        "RS-002"
+      ],
+      "limitations": "A supported command is not proof that a backup policy or restoration drill has been implemented. Native dumps include configuration, so an ordinary credential-free archive needs an explicit export design."
+    },
+    {
+      "id": "RES-009",
+      "title": "SQLite Online Backup API",
+      "url": "https://www.sqlite.org/backup.html",
+      "publisher": "SQLite",
+      "kind": "official_documentation",
+      "retrieved_on": "2026-11-29",
+      "retrieval": "local_firecrawl",
+      "read_status": "completed",
+      "applicability": "RS-002 backup and isolated recovery design.",
+      "summary": "The online backup API creates a consistent database snapshot with incremental copying. Write contention and restart limits require an explicit completion deadline.",
+      "supports": [
+        "RS-002"
+      ],
+      "limitations": "Consistency applies to a database; it does not establish one atomic recovery point across media files, several databases, GitHub and running workers. Fixture results do not establish production recovery readiness."
+    },
+    {
+      "id": "RES-010",
+      "title": "yt-dlp EJS setup guide",
+      "url": "https://github.com/yt-dlp/yt-dlp/wiki/EJS",
+      "publisher": "yt-dlp",
+      "kind": "official_documentation",
+      "retrieved_on": "2026-11-29",
+      "retrieval": "local_firecrawl",
+      "read_status": "completed",
+      "applicability": "Ticket #15: route-dependent YouTube intake diagnosis.",
+      "summary": "A supported, explicitly enabled JavaScript runtime and companion scripts are required. Installed Node and matching EJS meet presence/version conditions; this does not prove challenge execution succeeded.",
+      "supports": [
+        "RS-YOUTUBE-VIDSSAVE-DIAGNOSIS"
+      ],
+      "limitations": "Changing documentation is relevant context, not proof of the cause of this refusal or the internals of a third-party service."
+    },
+    {
+      "id": "RES-011",
+      "title": "yt-dlp PO Token Guide",
+      "url": "https://github.com/yt-dlp/yt-dlp/wiki/PO-Token-Guide",
+      "publisher": "yt-dlp",
+      "kind": "official_documentation",
+      "retrieved_on": "2026-11-29",
+      "retrieval": "local_firecrawl",
+      "read_status": "completed",
+      "applicability": "Ticket #15: route-dependent YouTube intake diagnosis.",
+      "summary": "Client-dependent attestation requirements provide background, but retained evidence does not establish a PO-token-specific failure or Vidssave’s backend.",
+      "supports": [
+        "RS-YOUTUBE-VIDSSAVE-DIAGNOSIS"
+      ],
+      "limitations": "Changing documentation is relevant context, not proof of the cause of this refusal or the internals of a third-party service."
+    },
+    {
+      "id": "RES-012",
+      "title": "yt-dlp playback and download context FAQ",
+      "url": "https://github.com/yt-dlp/yt-dlp/wiki/FAQ#i-extracted-a-video-url-but-it-does-not-play-on-another-machine--in-my-web-browser",
+      "publisher": "yt-dlp",
+      "kind": "official_documentation",
+      "retrieved_on": "2026-11-29",
+      "retrieval": "local_firecrawl",
+      "read_status": "completed",
+      "applicability": "Ticket #15: route-dependent YouTube intake diagnosis.",
+      "summary": "Media request success may depend on IP, cookies, headers and protocol; availability through one route does not identify why another route was refused.",
+      "supports": [
+        "RS-YOUTUBE-VIDSSAVE-DIAGNOSIS"
+      ],
+      "limitations": "Changing documentation is relevant context, not proof of the cause of this refusal or the internals of a third-party service."
     }
   ]
 }

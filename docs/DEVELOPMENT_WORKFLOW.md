@@ -2,7 +2,7 @@
 
 This document defines the engineering workflow requested on 29 November 2026. The target is a local, open-source Vikunja board at **http://127.0.0.1:8880/** linked to the private GitHub repository **`dharmeshprataps/reel-studio`**. It manages development work; the live Reel catalogue and publisher keep their existing responsibilities.
 
-The local board is deployed at **http://127.0.0.1:8880/projects/2/12**, linked to the private [GitHub repository](https://github.com/dharmeshprataps/reel-studio). Twelve scoped issues and corresponding board cards are present. The **Reel Studio engineering queue** hourly heartbeat (`reel-studio-engineering-queue`) targets the dedicated **Reel Studio — Engineering Coordinator** task. Initial dispatch is gated until the source push and verification complete; actual worker results are recorded separately below. A configuration file or scheduled prompt alone does not prove agent work ran.
+The local board is deployed at **http://127.0.0.1:8880/projects/2/12**, linked to the private [GitHub repository](https://github.com/dharmeshprataps/reel-studio). Twelve scoped issues and corresponding board cards are present. The **Reel Studio engineering queue** hourly heartbeat (`reel-studio-engineering-queue`) targets the dedicated **Reel Studio — Engineering Coordinator** task. The runtime gate is enabled. The first real implementation and independent-review handoff passed as recorded below; a scheduled prompt alone is not completion evidence.
 
 ## Systems and ownership
 
@@ -22,6 +22,14 @@ GitHub is the scope and stage authority. Change a ticket's single `stage:*` labe
 ## Ticket and stage contract
 
 Each ticket has a stable key, area, kind, priority, problem, acceptance criteria, allowed paths, checks, dependencies, scope and risk. Operational work is explicitly identified. The initial backlog contains one low-risk documentation ticket in `ready`, with the other items in `research`; they are future work and not completed features.
+
+The user expanded intake coverage on **29 November 2026**: **"always create a ticket for all these tasks from now on"**. Every substantive requested task starts by finding/reusing its scoped GitHub issue or creating one before work begins. This includes clips and revisions, investigations, operations, research, code and documentation. Keep its actual issue link with the work record, resulting artifacts and handoff. Ordinary questions and status answers do not need tickets merely to increase the count.
+
+Deduplicate using a stable task key plus the requested outcome and scope. Reuse an issue for continued work on that same outcome; link a separate issue when a new moment, investigation or follow-up is distinct. The two-per-day limit applies only to unsolicited candidate discovery by the recurring coordinator. It does not limit explicit user requests or replace their intake. If GitHub intake is unavailable, record the blocker and do not claim that a ticket exists.
+
+Coverage and execution are separate. Content and operational tickets are manually owned (`execution:manual`) and do not gain `agent:eligible` or `agent:research` as a side effect of creation or synchronization. The engineering coordinator skips manual tickets. A Ready stage alone does not grant automatic execution, and an issue never extends the user's authorization to live data, media approvals, publishing, services, credentials or schedules. Existing authorization for a requested local edit remains the edit's authority; the ticket records it.
+
+[Reel production #14](https://github.com/dharmeshprataps/reel-studio/issues/14) (`REEL-bzF_YlBablU-001`) and [download investigation #15](https://github.com/dharmeshprataps/reel-studio/issues/15) (`RS-YOUTUBE-VIDSSAVE-DIAGNOSIS`) are verified manually owned examples. [Policy issue #16](https://github.com/dharmeshprataps/reel-studio/issues/16) and accepted [DEC-0002](decisions/0002-ticket-first-intake.md) preserve this change to intake; they do not claim a new automated execution capability.
 
 | Stage | Meaning and exit evidence |
 | --- | --- |
@@ -95,3 +103,11 @@ Official references inspected for setup:
 Record the actual board project/view URLs, GitHub issue/PR IDs, automation ID and evidence bundle after bootstrap verification. Update the relevant area brief and `docs/CURRENT_STATE.md` when material development work is completed. The GitHub issue, PR and coordinator record must agree about the exact result and next action.
 
 Existing business operations keep their own records and permissions. The user-facing strategy ledger remains immutable, review approvals remain version-bound, and the existing five-slot Instagram schedule remains separate from engineering automation.
+
+### Verified first handoff — 29 November 2026 IST
+
+- [Issue #1 / RS-001](https://github.com/dharmeshprataps/reel-studio/issues/1) produced [draft PR #13](https://github.com/dharmeshprataps/reel-studio/pull/13), changing only the stale README paragraph. Implementation run `eea37b90eb7d4903b84fd7d4f7a18fee` was bound to `/root/readme_implementation` in an isolated branch.
+- A different `/root/readme_independent_review` agent inspected the actual diff and acceptance criteria at full head `073547ec88d5f06cc7785b83bf79bfdc1b7a1438`. Review run `ed88ea4c2e2f4951aaab5db7b9c5d9de` recorded an approved verdict; the attributed [review comment](https://github.com/dharmeshprataps/reel-studio/pull/13#issuecomment-7245258221) explicitly distinguishes an agent verdict from a GitHub approval by another account. The ticket is **Awaiting merge**; it was not merged or deployed.
+- [PR CI](https://github.com/dharmeshprataps/reel-studio/actions/runs/46185784878) passed at that head. Initial main and the two setup-fix commits also passed CI; latest verified setup run [46186115251](https://github.com/dharmeshprataps/reel-studio/actions/runs/46186115251) covers `8d7e5076a191db24d47385c39f320989341433d2`.
+- The first sweep also completed separate backup research for [issue #2](https://github.com/dharmeshprataps/reel-studio/issues/2#issuecomment-7245275547), run `e7a0b1d5badb46eb822eb0b733775303`. Three disposable-fixture database restores passed integrity/relationship/hash checks; the ticket is **Researched** for triage. [Curated notes](../resources/engineering/backup-recovery.md) preserve the proposal and limits. This does not install a production backup system.
+- A real repeated synchronization exposed HTTP 304 on an already-applied Vikunja update. The connector now treats only PUT/PATCH 304 as a no-op, retains existing bucket identities, and replays the same saved outcome. Focused regression tests and an independent review passed; no replacement implementation worker was created.

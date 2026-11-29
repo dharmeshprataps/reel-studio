@@ -17,6 +17,8 @@ Reel Studio is a local **question-and-answer interview workflow for any speaker*
 | Publisher | Durable per-account queue, current-version/source gates, resumable upload, processing/publication checks, reconciliation, and a five-post daily cap |
 | Sleep protection | Process-scoped idle-sleep prevention while background publishing is enabled; display sleep remains possible |
 | Daily reviews | 7 am IST reminder and 8 am fallback, backed by an attributed ledger of five distinct reviews per India calendar day |
+| Engineering management | Private GitHub issues/PRs, a loopback Vikunja board on port 8880 and a separate durable development claim ledger |
+| Engineering coordinator | Hourly bounded research/implementation/review dispatch in isolated checkouts; exact-head independent review, without automatic merge or deployment |
 
 All workstreams share one workspace, catalogue, media cache, Keychain scope, and managed publisher. Saving a URL in the portal does not start processing; continuous source intake/processing is future work.
 

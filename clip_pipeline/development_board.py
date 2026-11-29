@@ -82,6 +82,10 @@ class Board:
                 raw = response.read()
             return json.loads(raw) if raw else None
         except HTTPError as exc:
+            if exc.code == 304 and method in {'PATCH', 'PUT'}:
+                # Vikunja returns 304 when a normalized update is already applied.
+                # Treat only these idempotent mutations as a successful no-op.
+                return None
             # Provider bodies can include request details. Do not echo them or credentials.
             raise RuntimeError(f'Board {method} {path.split("?")[0]} returned HTTP {exc.code}') from None
 
@@ -110,16 +114,16 @@ class Board:
         for index, stage in enumerate(STAGES):
             title = TITLES[stage]
             bucket = by_title.get(title)
-            backlog = next((b for b in buckets if b['title'] == 'Backlog' and b['count'] == 0), None)
+            backlog = next((b for b in buckets if b['title'] in ('Backlog', 'To-Do')), None)
             if bucket is None and index == 0 and backlog:
                 bucket = self.request('PUT', f'/projects/{pid}/views/{vid}/buckets/{backlog["id"]}',
-                                      {'title': title, 'position': 1})
+                                      {'title': title, 'position': 1}) or backlog
             if bucket is None:
                 bucket = self.request('POST', f'/projects/{pid}/views/{vid}/buckets',
                                       {'title': title, 'position': index + 1, 'limit': 1 if stage == 'doing' else 0})
             else:
                 bucket = self.request('PUT', f'/projects/{pid}/views/{vid}/buckets/{bucket["id"]}',
-                                      {'title': title, 'position': index + 1, 'limit': 1 if stage == 'doing' else 0})
+                                      {'title': title, 'position': index + 1, 'limit': 1 if stage == 'doing' else 0}) or bucket
             ids[stage] = bucket['id']
         # Preserve all other declared view settings.
         writable = {k: view[k] for k in ('title', 'view_kind', 'bucket_configuration_mode', 'position', 'filter', 'bucket_configuration') if k in view}

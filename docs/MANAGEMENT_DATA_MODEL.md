@@ -65,3 +65,9 @@ The read API makes no implicit provider requests. Report artifacts come from the
 This integration connects the existing insights and strategy work to the management service. Formal experiment events still use their existing JSONL workflow and can cite registered report/recommendation IDs; a separate relational experiment engine is not claimed. This change does not turn a proposed recommendation into an implemented edit or a publishing authorization.
 
 The [review-priority ledger](REVIEW_PRIORITIES.md) makes selected insight-led orders navigable at `/#priorities/PLAN_ID`. It records the parameters and reasons behind a priority separately from live render readiness. New orders append a predecessor, change type and reason; new-evidence changes require additional actual observations. Saved positions and parameter definitions cannot be overwritten, and opening the page never approves or publishes a Reel.
+
+## Engineering control plane
+
+Development work has separate records: private GitHub issues/PRs hold ticket scope and code, Vikunja holds the visual mirror, and `data/development/queue.sqlite3` holds atomic claims, role/worker identities, revisions, attempts and events. Its `development_tickets`, `development_runs` and `development_events` tables are not a second media catalogue. The queue refuses the live Reel database. Private run manifests and a recoverable delivery outbox sit beside it under ignored `data/development/`.
+
+The [development contract](DEVELOPMENT_WORKFLOW.md) links these systems. Curated source references are published in the private repository's `resources/`; accepted decisions are versioned in `docs/decisions/`. Engineering research can refer to existing knowledge IDs without copying private performance bundles into GitHub or changing a Reel approval, strategy baseline or publishing job.

@@ -22,6 +22,8 @@ Read root `AGENTS.md`, `docs/START_HERE.md`, `docs/CURRENT_STATE.md`, and `docs/
 
 ## Working agreement
 
+Engineering now has an actual private GitHub repository, local Vikunja board and dedicated hourly coordinator. Start with [Engineering](../engineering/BRIEF.md), [resources](../../resources/README.md) and [decisions](../../docs/decisions/README.md). Initial queued results: PR #13 independently reviewed and Awaiting merge; issue #2 backup research Researched. The older area-chat/sidebar registration actions above remain a separate pending organization task; do not describe all area chats as created or move their existing schedules automatically.
+
 Use one shared current-state document. Refresh live records before claiming counts or deployment status. Do not edit media, approval state, credentials, jobs, or service settings as part of a planning update. Coordinate changes crossing area boundaries. Keep future YouTube Shorts/TikTok support separate from the live Instagram scope.
 
 ## Fresh-chat kickoff

@@ -1,11 +1,11 @@
 # DEC-0001 — Local development board, private GitHub and bounded agents
 
 - Date: **29 November 2026, Asia/Kolkata**
-- Status: **Accepted design**; deployment and queue verification are separate completion evidence
+- Status: **Accepted and implemented** for the initial local engineering workflow; individual backlog work remains separate
 - Requirement provenance: the user requested an open-source Jira-style board connected to GitHub, ticket creation/research/implementation/code review through multiple agents, and recurring queue checks. During setup the user selected a private GitHub repository and requested a resource directory plus a directory for important decisions.
 - Decision owner: Reel Studio project setup, under the user's authorized development scope
 - GitHub target: **`dharmeshprataps/reel-studio`**, private
-- Actual issue / PR: not recorded in this decision yet; populate only after setup returns verified identities
+- Initial tracked handoff: [issue #1](https://github.com/dharmeshprataps/reel-studio/issues/1) → [PR #13](https://github.com/dharmeshprataps/reel-studio/pull/13), independently reviewed at `073547ec88d5f06cc7785b83bf79bfdc1b7a1438`, Awaiting merge
 - Supporting resources: **RES-001–RES-008**, [resource index](../../resources/index.json)
 - Supersedes: none
 
@@ -52,7 +52,7 @@ Official documentation, release identity and an ARM64 container manifest were in
 vikunja/vikunja:2.8.0@sha256:35d937baf3b5d5803bed6b9e11d007448b7b536df9e4346dc35551e1072636c3
 ```
 
-The parent setup task must add verified board project/view and GitHub issue/PR identities, a recurring-task receipt, and evidence of an actual role handoff. Until then, this record accepts the design and does not claim live deployment or autonomous task completion.
+Deployment is verified at **http://127.0.0.1:8880/projects/2/12**, with twelve linked GitHub issues. The active hourly heartbeat is `reel-studio-engineering-queue`, attached to **Reel Studio — Engineering Coordinator**. The first implementation run and a different reviewer produced a successful exact-head verdict and passing PR CI for PR #13. The ticket moved to Awaiting merge with no merge or deployment. [The workflow record](../DEVELOPMENT_WORKFLOW.md#verified-first-handoff--29-november-2026-ist) preserves actual run identities, the review link, verification and the targeted no-change synchronization repair.
 
 ## Revisit trigger
 

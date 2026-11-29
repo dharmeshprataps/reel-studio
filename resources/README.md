@@ -18,6 +18,14 @@ All initial entries were read through Dharmesh's local crawler on **29 November 
 | RES-006 | [GitHub pull requests](https://docs.github.com/en/pull-requests/reference/pull-requests) | Proposed changes, diffs, checks and review |
 | RES-007 | [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) | Narrow role definitions and parent/child coordination; actual available tools determine this session's capabilities |
 | RES-008 | [Vikunja CLI](https://vikunja.io/docs/cli/) | Health diagnosis, dump and restore facilities |
+| RES-009 | [SQLite Online Backup API](https://www.sqlite.org/backup.html) | Consistent individual-database snapshots and contention limits; added from RS-002 research |
+| RES-010 | [yt-dlp EJS setup guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS) | Runtime and companion-script compatibility; presence does not prove challenge success |
+| RES-011 | [yt-dlp PO Token Guide](https://github.com/yt-dlp/yt-dlp/wiki/PO-Token-Guide) | Client-dependent attestation background; not a verified cause of the refusal |
+| RES-012 | [yt-dlp context-dependent playback/download FAQ](https://github.com/yt-dlp/yt-dlp/wiki/FAQ#i-extracted-a-video-url-but-it-does-not-play-on-another-machine--in-my-web-browser) | Why request routes can have different outcomes |
+
+The first engineering research handoff is summarized in [backup and isolated recovery notes](engineering/backup-recovery.md). It is a proposal with disposable-fixture evidence, not an installed backup policy.
+
+The [YouTube/Vidssave intake diagnosis](engineering/youtube-download-diagnosis.md), linked to [ticket #15](https://github.com/dharmeshprataps/reel-studio/issues/15), distinguishes observed route differences from unverified explanations and records a bounded follow-up proposal.
 
 ## Maintenance rules
 
