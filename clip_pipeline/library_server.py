@@ -99,6 +99,9 @@ class LibraryHandler(BaseHTTPRequestHandler):
                 result = (self.server.priorities.get_reel_plan_context(plan_id, int(match[2]))
                           if match[2] else self.server.priorities.get_plan(plan_id))
                 return self._json(200 if result else 404, result or {"error": "Review plan not found"})
+            if route == "/api/instagram/automatic/history":
+                from .queue_policy import QueuePolicyStore
+                return self._json(200, QueuePolicyStore(self.server.store.dbpath).history())
             if route == "/api/instagram/status":
                 return self._json(200, self.server.instagram.status())
             if route == "/instagram/callback":

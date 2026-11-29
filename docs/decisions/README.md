@@ -17,3 +17,5 @@ A decision records the problem, actual authorization or source of the requiremen
 When a decision changes, add a new record explaining the new evidence or requirement and link it as superseding the earlier record. Keep the earlier reasoning readable. Distinguish a correction from a policy reversal and include the reason for either. Credentials, private account analytics and media evidence do not belong in this directory.
 
 Normal ticket state changes belong in GitHub and the development queue. Use a decision record for meaningful changes to architecture, operating policy, data ownership, safety boundaries or project scope.
+
+- [DEC-0006 — Actual-inspection stock approval and fixed-age queue sorting](0006-automatic-quality-performance-queue.md): accepted issue #29 design, bounded actual-role evidence, neutral low-sample model, immutable history and central JIT planning; activation remains separately evidenced.
