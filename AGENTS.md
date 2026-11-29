@@ -76,7 +76,7 @@ The current product direction is a reusable **question-and-answer Reel workflow 
 
 ## Editorial format
 
-- One short question remains visible at the top for the whole Reel.
+- One short question remains visible at the top for the whole Reel. New Q&A renders use `question_layout: dominant-v1`: up to two word-boundary lines, 88px bold with a readable 72px floor; request a shorter faithful question if it cannot fit. Saved recipes without that field revise as `legacy-single-v1`; use `--question-layout dominant-v1` only for an intentional style change. See [DEC-0005](docs/decisions/0005-dominant-question-layout.md).
 - Open on the answer speaker directly. Retain the host's question or pushback only when it adds context, disagreement, humor, or meaning.
 - Keep original footage and voice, readable subtitles, and show/publisher/date credit.
 - Preserve qualifications and the completed answer even when a shorter cut would sound more dramatic.

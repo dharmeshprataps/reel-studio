@@ -21,6 +21,12 @@ Inputs are the source URL or cached source, speaker, source credit/date, questio
 
 Completion is an actual inspected MP4 and a saved repeatable recipe. A shortlist or successful encoder command alone is insufficient. Preserve qualifications and original meaning; distinguish sampled-frame/text checks from full audio audition.
 
+## Accepted question default — 29 November 2026
+
+The user accepted the larger two-line preview in [#26](https://github.com/dharmeshprataps/reel-studio/issues/26): “Looks good let’s keep it this way.” [#27](https://github.com/dharmeshprataps/reel-studio/issues/27) tracks its reusable implementation, recorded in [DEC-0005](../../docs/decisions/0005-dominant-question-layout.md). `dominant-v1` starts at 88px bold, wraps complete words into at most two lines, and stops at 72px with a clear error if a shorter faithful question is needed. Composition stays `qa-v2-reference`. Old recipes missing `question_layout` retain `legacy-single-v1` on revision; migrate intentionally with the CLI override.
+
+The cached Reel 132 proof uses the original source/selected transcript and unchanged cut/crop/subtitles/credits under `output/question-header-default-20261129/fresh-default-final/clips/qa-001/`. It is a separate local draft, created with `qa revise --question-layout dominant-v1 --highlight-phrase 'cut China out?' --no-library`. The exact source head, MP4 hash, machine checks, independent review and bounded local activation status belong in `output/question-header-default-20261129/implementation.json`, `review.json` and the coordinator's activation receipt. The PR remains unmerged; acceptance of the design does not establish review, activation or publication. No new audio audition or factual verification is claimed.
+
 ## Current next action
 
 Latest intake, **29 November 2026**: user supplied `https://youtu.be/bzF_YlBablU`, DefenceHQ / Times Of India, “China Vs India: Borders, Ocean, Business,” published **28 November 2026**. Source **10** now has **one rendered draft**, **Reel 132 / version 193**, “Why can’t India cut China out?” Exact source **40:19.40–40:46.55**, encoded **27.166667 s**, **1080 × 1920 H.264/AAC**. MP4 and recipe: `output/bzF_YlBablU-reel-01/clips/qa-001/`. Review: **http://127.0.0.1:8878/#review/132**.

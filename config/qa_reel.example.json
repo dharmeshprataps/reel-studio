@@ -22,7 +22,10 @@
     "open_on_answer": true,
     "retain_host_exchange_when_meaningful": true,
     "preserve_meaning_changing_qualifications": true,
-    "duration_preference_seconds": [15, 45],
+    "duration_preference_seconds": [
+      15,
+      45
+    ],
     "allow_longer_for_complete_meaning": true,
     "subtitle_corrections": []
   },
@@ -42,15 +45,31 @@
       "height": 0.98
     },
     "question_style": {
-      "single_line": true,
+      "max_lines": 2,
+      "wrap": "balanced_word_boundaries_or_explicit_newline",
       "font_weight": "bold",
-      "max_font_size": 60,
-      "center_y": 270,
+      "max_font_size": 88,
+      "min_font_size": 72,
+      "font_size_step": 2,
+      "max_width": 960,
+      "two_line_glyph_tops": [
+        140,
+        238
+      ],
+      "single_line_center_y": 270,
       "highlight_phrase": null,
+      "color": "#fafcfe",
       "highlight_color": "#ffcb84",
-      "underline": false
+      "underline": false,
+      "unfit_behavior": "error_request_shorter_faithful_question"
     },
-    "video_region": {"x": 0, "y": 356, "width": 1080, "height": 1228, "fill": true},
+    "video_region": {
+      "x": 0,
+      "y": 356,
+      "width": 1080,
+      "height": 1228,
+      "fill": true
+    },
     "subtitle_style": {
       "font_size": 42,
       "font_weight": "bold",
@@ -67,7 +86,8 @@
       "detail_font_size": 28,
       "detail_center_y": 1717,
       "detail_color": "#bac0c4"
-    }
+    },
+    "question_layout": "dominant-v1"
   },
   "export": {
     "width": 1080,

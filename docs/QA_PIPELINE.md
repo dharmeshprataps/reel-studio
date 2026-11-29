@@ -1,6 +1,6 @@
 # Run the Q&A Reel pipeline
 
-The dedicated Q&A commands turn an interview into the approved `qa-v2-reference` composition: one persistent question, original answer footage and voice, outlined subtitles, and separate speaker/source credits. A routine run defaults to **one rendered 1080 × 1920 MP4**. The generic `run` command remains a separate highlight workflow.
+The dedicated Q&A commands turn an interview into the approved `qa-v2-reference` composition: one persistent question, original answer footage and voice, outlined subtitles, and separate speaker/source credits. A routine run defaults to **one rendered 1080 × 1920 MP4** with the user-accepted **`dominant-v1`** question layout: at most two complete-word lines, starting at 88px and never below72px. The composition remains `qa-v2-reference`; see [DEC-0005](decisions/0005-dominant-question-layout.md). The generic `run` command remains a separate highlight workflow.
 
 ## Choose one path
 
@@ -62,7 +62,12 @@ If an exact moment has no supplied transcript or usable captions, ASR runs only 
   --highlight-phrase 'new Pakistan'
 ```
 
-Revision reuses the saved source, transcript, and cut. Visual changes do not trigger discovery, downloading, or speech recognition. Available overrides are `--question`, `--highlight-phrase`, `--crop`, `--speaker`, `--credit`, `--transcript`, `--start`, and `--end`. Use `--transcript` for a corrected timestamped transcript; changing a boundary requires subtitle data covering the newly included speech. A highlight phrase must occur in the displayed question; use an empty `--highlight-phrase ''` to remove emphasis.
+Revision reuses the saved source, transcript, and cut. Visual changes do not trigger discovery, downloading, or speech recognition. Available overrides are `--question-layout`, `--question`, `--highlight-phrase`, `--crop`, `--speaker`, `--credit`, `--transcript`, `--start`, and `--end`. Use `--transcript` for a corrected timestamped transcript; changing a boundary requires subtitle data covering the newly included speech. A highlight phrase must occur in the displayed question; use an empty `--highlight-phrase ''` to remove emphasis.
+
+`--question-layout dominant-v1` intentionally applies the larger accepted question to a saved recipe. Without an override, revision keeps the saved top-level layout; a recipe missing that field uses `legacy-single-v1` so earlier renders keep their typography. New runs resolve explicit CLI/API choice, then `profile.question_layout`, then `dominant-v1`. Existing profiles with `template_version: qa-v2-reference` remain valid. Unknown question layouts fail.
+
+The dominant layout keeps a single short question on one line when it fits; otherwise it uses balanced word-boundary wrapping into two lines. It measures glyph bounds at 88px, reducing by 2px only if needed to 72px. Unfit text fails with a shorter-question request; it is never truncated, rewritten, split inside a word or made tiny. One explicit newline in `--question` fixes the two-line break (for example in zsh: `--question $'Why can’t India\ncut China out?'`). Whitespace is normalized for exact phrase matching, preserving words and punctuation. An emphasis phrase can cross the line break; punctuation is colored only when explicitly part of the phrase.
+
 
 ## Reviewed batches and the source library
 
@@ -123,7 +128,7 @@ output/new-reel/
     qa-contact-sheet.jpg
 ```
 
-The JSON command result identifies the generated files. The recipe retains source/transcript paths and hashes, exact cut, question, crop, speaker, credits, highlight, rights status, and template version. Reports record caption provenance, recognition fallbacks, cache use, and failures. Rendering checks dimensions/codecs/duration and decodes the output, then saves actual frames for inspection.
+The JSON command result identifies the generated files. The recipe retains source/transcript paths and hashes, exact cut, question, crop, speaker, credits, highlight, rights status, composition template version, explicit question layout, and resolved question lines/font/glyph bounds. Reports record caption provenance, recognition fallbacks, cache use, and failures. Rendering checks dimensions/codecs/duration and decodes the output, then saves actual frames for inspection.
 
 Source row alignment prevents invented timestamps; it does not guarantee that an inferred question/answer pairing or qualification judgment is correct. Captions may lack measured word offsets; derived timings remain estimates. Before delivering a new Reel, inspect the original answer and surrounding context, listen to uncertain subtitle words and cut boundaries, and inspect rendered frames for the persistent question, complete speaker framing, subtitles, and credit. Preserve the speaker's assessments as their views rather than restating them as established geopolitical facts.
 

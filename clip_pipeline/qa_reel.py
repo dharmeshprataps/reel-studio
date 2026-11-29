@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,19 @@ from .captions import _ass_escape, _timestamp, write_clip_captions
 from .pipeline import PipelineError, _run, _validate_overlay, ffmpeg_executable, probe, sha256_file
 
 TEMPLATE_VERSION = "qa-v2-reference"
+DEFAULT_QUESTION_LAYOUT = "dominant-v1"
+LEGACY_QUESTION_LAYOUT = "legacy-single-v1"
+QUESTION_LAYOUTS = (DEFAULT_QUESTION_LAYOUT, LEGACY_QUESTION_LAYOUT)
+
+
+def _question_layout_version(value):
+    if value not in QUESTION_LAYOUTS:
+        raise PipelineError(f"Unknown question_layout {value!r}; choose {', '.join(QUESTION_LAYOUTS)}")
+    return value
+
+
+def _canonical_question(value):
+    return " ".join(value.split())
 REFERENCE_BOLD_FONTS = [
     Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
     Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf"),
@@ -115,18 +129,8 @@ def _text_layout(draw, text, font_path, box, *, max_size, min_size):
     raise PipelineError("Question or credit is too long for the fixed Q&A template")
 
 
-def _decorate_captions(caption_info, question, credit, *, speaker_name=None, highlight_phrase=None):
-    """Use measured regions and typography from the attached Hasina reference."""
-    from PIL import Image, ImageDraw, ImageFont
-    bold_path = next((p for p in REFERENCE_BOLD_FONTS if p.is_file()), Path(caption_info["font_path"]))
-    static = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(static)
-    draw.rectangle((0, 0, 1079, 355), fill=(13, 19, 24, 255))
-    draw.rectangle((0, 1584, 1079, 1919), fill=(13, 19, 24, 255))
-    layouts = {}
-    question = " ".join(question.split())
-    if highlight_phrase is not None and (not highlight_phrase or highlight_phrase not in question):
-        raise PipelineError("highlight_phrase must occur in the question")
+def _legacy_question(draw, question, bold_path, highlight_phrase):
+    from PIL import ImageFont
     size = 60
     font = ImageFont.truetype(str(bold_path), size)
     while draw.textlength(question, font=font) > 960 and size > 32:
@@ -145,8 +149,120 @@ def _decorate_captions(caption_info, question, credit, *, speaker_name=None, hig
     for text, color in runs:
         draw.text((cursor, y), text, font=font, fill=color)
         cursor += draw.textlength(text, font=font)
-    layouts["question"] = {"text": question, "font_size": font.size, "font_path": str(bold_path),
+    layout = {"text": question, "font_size": font.size, "font_path": str(bold_path),
         "bounds": [x, y + bounds[1], cursor, y + bounds[3]], "highlight_phrase": highlight_phrase}
+    layout.update(layout_version=LEGACY_QUESTION_LAYOUT, lines=[{
+        "text": question, "start": 0, "end": len(question), "bounds": layout["bounds"]}])
+    return layout
+
+
+def _dominant_question(draw, question, bold_path, highlight_phrase):
+    """Fit whole words into at most two lines; never alter canonical wording."""
+    from PIL import Image, ImageDraw, ImageFont
+    canonical = _canonical_question(question)
+    explicit = [_canonical_question(part) for part in question.splitlines()]
+    if len(explicit) > 2 or any(not part for part in explicit):
+        raise PipelineError("dominant-v1 requires at most two nonempty question lines")
+    highlight = None
+    if highlight_phrase:
+        first = canonical.index(highlight_phrase)
+        highlight = (first, first + len(highlight_phrase))
+    boundaries = [match.start() for match in re.finditer(" ", canonical)]
+    weak_endings = {"a", "an", "the", "of", "to", "and", "or", "in", "on", "with"}
+    for size in range(88, 71, -2):
+        font = ImageFont.truetype(str(bold_path), size)
+        if len(explicit) == 2:
+            candidates = [explicit]
+        elif draw.textlength(canonical, font=font) <= 960:
+            candidates = [[canonical]]
+        else:
+            candidates = [[canonical[:at], canonical[at + 1:]] for at in boundaries]
+        fitting = []
+        for lines in candidates:
+            records, offset, valid = [], 0, True
+            for index, line in enumerate(lines):
+                bounds = draw.textbbox((0, 0), line, font=font)
+                advance = draw.textlength(line, font=font)
+                # Center the visible glyphs, including bearings/Unicode accents.
+                x = (1080 - (bounds[2] - bounds[0])) / 2 - bounds[0]
+                top = (140, 238)[index] if len(lines) == 2 else 270 - (bounds[3] - bounds[1]) / 2
+                y = top - bounds[1]
+                actual = [x + bounds[0], top, x + bounds[2], y + bounds[3]]
+                if (advance > 960 or actual[2] - actual[0] > 960 or actual[0] < 60 or
+                        actual[2] > 1020 or actual[1] < 0 or actual[3] > 355 or
+                        (records and records[-1]["bounds"][3] + 12 > actual[1])):
+                    valid = False
+                    break
+                records.append({"text": line, "start": offset, "end": offset + len(line),
+                    "draw_position": [x, y], "bounds": actual, "advance": advance})
+                offset += len(line) + 1
+            if not valid:
+                continue
+            widths = [row["advance"] for row in records]
+            balance = abs(widths[0] - widths[-1])
+            # Avoid an awkward dangling function word and, when similarly balanced,
+            # preserve a highlighted phrase as a unit. No semantic rewriting occurs.
+            split = records[0]["end"]
+            penalty = 90 if len(lines) == 2 and lines[0].split()[-1].lower().strip(",;:") in weak_endings else 0
+            if len(lines) == 2 and highlight and highlight[0] < split < highlight[1]:
+                penalty += 70
+            fitting.append((balance + penalty, records))
+        if not fitting:
+            continue
+        records = min(fitting, key=lambda item: item[0])[1]
+        white, peach = (250, 252, 254, 255), (255, 203, 132, 255)
+        for row in records:
+            line, start, end = row["text"], row["start"], row["end"]
+            x, y = row["draw_position"]
+            # Paint the whole shaped line for each color through a glyph mask.
+            # This retains kerning, combining marks and the exact glyph bounds.
+            mask = Image.new("L", (1080, 356), 0)
+            ImageDraw.Draw(mask).text((x, y), line, font=font, fill=255)
+            white_mask = mask.copy()
+            row["highlight_spans"] = []
+            if highlight and max(start, highlight[0]) < min(end, highlight[1]):
+                left, right = max(start, highlight[0]) - start, min(end, highlight[1]) - start
+                x1 = x + draw.textlength(line[:left], font=font)
+                x2 = x + draw.textlength(line[:right], font=font)
+                # A full-line highlight includes overhanging edge glyphs.
+                if left == 0:
+                    x1 = row["bounds"][0]
+                if right == len(line):
+                    x2 = row["bounds"][2]
+                color_mask = mask.crop((int(math.floor(x1)), 0, int(math.ceil(x2)), 356))
+                ImageDraw.Draw(white_mask).rectangle((int(math.floor(x1)), 0, int(math.ceil(x2)) - 1, 355), fill=0)
+                draw.bitmap((int(math.floor(x1)), 0), color_mask, fill=peach)
+                row["highlight_spans"].append({"start": start + left, "end": start + right,
+                    "text": line[left:right], "x": [x1, x2]})
+            draw.bitmap((0, 0), white_mask, fill=white)
+        return {"text": canonical, "display_text": "\n".join(row["text"] for row in records),
+            "layout_version": DEFAULT_QUESTION_LAYOUT, "font_size": size, "font_path": str(bold_path),
+            "bounds": [min(row["bounds"][0] for row in records), min(row["bounds"][1] for row in records),
+                       max(row["bounds"][2] for row in records), max(row["bounds"][3] for row in records)],
+            "lines": records, "highlight_phrase": highlight_phrase,
+            "highlight_span": list(highlight) if highlight else None}
+    raise PipelineError("Question cannot fit dominant-v1 in two lines at the readable 72px minimum; "
+                        "use a shorter faithful question or a different explicit line break")
+
+
+def _decorate_captions(caption_info, question, credit, *, speaker_name=None, highlight_phrase=None,
+                       question_layout=DEFAULT_QUESTION_LAYOUT):
+    """Use measured regions and typography from the attached Hasina reference."""
+    from PIL import Image, ImageDraw, ImageFont
+    bold_path = next((p for p in REFERENCE_BOLD_FONTS if p.is_file()), Path(caption_info["font_path"]))
+    static = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(static)
+    draw.rectangle((0, 0, 1079, 355), fill=(13, 19, 24, 255))
+    draw.rectangle((0, 1584, 1079, 1919), fill=(13, 19, 24, 255))
+    layouts = {}
+    question_layout = _question_layout_version(question_layout)
+    canonical = _canonical_question(question)
+    highlight_phrase = _canonical_question(highlight_phrase) if highlight_phrase is not None else None
+    if highlight_phrase is not None and (not highlight_phrase or highlight_phrase not in canonical):
+        raise PipelineError("highlight_phrase must occur in the question")
+    layouts["question"] = (_legacy_question(draw, canonical, bold_path, highlight_phrase)
+        if question_layout == LEGACY_QUESTION_LAYOUT else
+        _dominant_question(draw, question, bold_path, highlight_phrase))
     footer = [("credit", credit, 1717, (960, 64), 28, 22, (186, 192, 196, 255), caption_info["font_path"])]
     if speaker_name:
         footer.insert(0, ("speaker", speaker_name, 1662, (960, 64), 42, 30, (250, 252, 254, 255), bold_path))
@@ -216,7 +332,7 @@ def _correct_transcript(transcript, corrections):
 
 
 def render_qa_reel(video_path, transcript, output_dir, *, start, end, question, credit, crop=None, subtitle_corrections=None,
-                   speaker_name=None, highlight_phrase=None, crop_schedule=None):
+                   speaker_name=None, highlight_phrase=None, crop_schedule=None, question_layout=DEFAULT_QUESTION_LAYOUT):
     """Render one new 1080×1920 MP4 and save its exact recipe and caption assets.
 
     Returns a manifest dict containing ``video_path`` and ``manifest_path``.
@@ -231,6 +347,7 @@ def render_qa_reel(video_path, transcript, output_dir, *, start, end, question, 
         raise PipelineError("highlight_phrase must be text")
     if any(type(v) not in (int, float) or not math.isfinite(v) for v in (start, end)) or start < 0 or end <= start:
         raise PipelineError("Require finite 0 <= start < end")
+    question_layout = _question_layout_version(question_layout)
     source = Path(video_path).expanduser().resolve()
     if not source.is_file():
         raise PipelineError("Q&A rendering requires an existing local source file")
@@ -246,7 +363,8 @@ def render_qa_reel(video_path, transcript, output_dir, *, start, end, question, 
     except FileExistsError as exc:
         raise PipelineError(f"Output directory already exists: {output}") from exc
     captions = write_clip_captions(corrected, start, end, output / "captions.ass", output / "captions.srt")
-    layouts = _decorate_captions(captions, question.strip(), credit.strip(), speaker_name=speaker_name, highlight_phrase=highlight_phrase)
+    layouts = _decorate_captions(captions, question.strip(), credit.strip(), speaker_name=speaker_name, highlight_phrase=highlight_phrase,
+        question_layout=question_layout)
     _validate_overlay(captions["overlay_path"])
     graph = (
         f"[0:v:0]{crop_graph},"
@@ -272,7 +390,7 @@ def render_qa_reel(video_path, transcript, output_dir, *, start, end, question, 
         shutil.copyfileobj(src, target)
     partial.unlink()
     manifest = {"schema_version": 1, "template_version": TEMPLATE_VERSION, "created_at": datetime.now(timezone.utc).isoformat(),
-                "status": "rendered", "publication_status": "not_published", "source_path": str(source), "source_sha256": sha256_file(source),
+                "question_layout": question_layout, "status": "rendered", "publication_status": "not_published", "source_path": str(source), "source_sha256": sha256_file(source),
                 "start": start, "end": end, "question": question, "credit": credit, "speaker_name": speaker_name,
                 "highlight_phrase": highlight_phrase, "crop": crop, "crop_pixels": pixels,
                 "crop_schedule": crop_schedule, "crop_timeline": crop_timeline,

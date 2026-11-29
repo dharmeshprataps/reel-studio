@@ -68,6 +68,7 @@ class QACommandTests(unittest.TestCase):
         self.assertIsNone(options["start"])
         self.assertIsNone(options["end"])
         self.assertIsNone(options["question"])
+        self.assertIsNone(options["question_layout"])
         self.assertTrue(callable(options["progress"]))
         revise.assert_not_called()
 
@@ -78,12 +79,14 @@ class QACommandTests(unittest.TestCase):
             "--source-file", str(source), "--transcript", str(transcript),
             "--start", "00:18:51.73", "--end", "1175.85",
             "--question", "Is Iran China’s new Pakistan?", "--highlight-phrase", "new Pakistan",
+            "--question-layout", "legacy-single-v1",
             "--language", "en", "--cache-dir", str(self.root / "cache"), "--no-refine"))
         self.assertEqual(code, 0, err)
         options = run.call_args.kwargs
         self.assertAlmostEqual(options["start"], 1131.73)
         self.assertAlmostEqual(options["end"], 1175.85)
         self.assertEqual(options["question"], "Is Iran China’s new Pakistan?")
+        self.assertEqual(options["question_layout"], "legacy-single-v1")
         self.assertEqual(options["highlight_phrase"], "new Pakistan")
         self.assertEqual(options["source_file"], str(source))
         self.assertEqual(options["transcript_path"], str(transcript))
@@ -117,6 +120,7 @@ class QACommandTests(unittest.TestCase):
         code, out, err, run, revise = self.invoke([
             "qa", "revise", str(self.recipe), "--output-dir", str(self.output),
             "--question", "A revised question?", "--highlight-phrase", "revised",
+            "--question-layout", "dominant-v1",
             "--speaker", "Guest", "--credit", "Show · Published 24 Nov 2026",
             "--crop", "0.2,0,0.5,1", "--transcript", str(transcript),
             "--start", "18:51.73", "--end", "19:35.85"])
@@ -127,6 +131,7 @@ class QACommandTests(unittest.TestCase):
         positional, options = revise.call_args
         self.assertEqual(positional[:2], (str(self.recipe), str(self.output)))
         self.assertEqual(options["question"], "A revised question?")
+        self.assertEqual(options["question_layout"], "dominant-v1")
         self.assertEqual(options["highlight_phrase"], "revised")
         self.assertEqual(options["speaker_name"], "Guest")
         self.assertEqual(options["credit"], "Show · Published 24 Nov 2026")
@@ -134,6 +139,20 @@ class QACommandTests(unittest.TestCase):
         self.assertEqual(options["transcript_path"], str(transcript))
         self.assertAlmostEqual(options["start"], 1131.73)
         self.assertAlmostEqual(options["end"], 1175.85)
+
+    def test_revision_omitted_layout_preserves_saved_choice_and_unknown_cli_choice_rejects(self):
+        code, _, err, _, revise = self.invoke(["qa", "revise", str(self.recipe),
+            "--output-dir", str(self.output)])
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(revise.call_args.kwargs["question_layout"])
+        for arguments in (self.run_arguments("--question-layout", "unknown-v1"),
+                ["qa", "revise", str(self.recipe), "--output-dir", str(self.output),
+                 "--question-layout", "unknown-v1"]):
+            code, _, err, run, revise = self.invoke(arguments)
+            self.assertNotEqual(code, 0)
+            self.assertIn("invalid choice", err)
+            run.assert_not_called()
+            revise.assert_not_called()
 
     def test_partial_exact_moment_flags_reject_before_workflow(self):
         for flags in (["--start", "20"], ["--end", "40"], ["--question", "Why?"],
