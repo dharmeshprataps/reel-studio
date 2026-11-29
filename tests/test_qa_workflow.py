@@ -107,7 +107,8 @@ class QaWorkflowTests(unittest.TestCase):
         directory.mkdir(parents=True)
         path = directory / "reel.mp4"
         path.write_bytes(b"rendered MP4")
-        return {"video_path": str(path), "video_sha256": sha256_file(path)}
+        return {"video_path": str(path), "video_sha256": sha256_file(path),
+            "text_layout": {"question": {"layout_version": kwargs["question_layout"], "font_size": 88, "lines": []}}}
 
     def run_qa(self, name="run-one", **kwargs):
         options = {"profile": self.profile, "cache_dir": self.cache, "refine": False}
@@ -124,6 +125,9 @@ class QaWorkflowTests(unittest.TestCase):
         self.assertEqual(result["transcript_origin"], "youtube_captions")
         self.assertTrue(result["needs_visual_review"])
         recipe = json.loads(Path(result["clips"][0]["recipe_path"]).read_text())
+        self.assertEqual(recipe["question_layout"], "dominant-v1")
+        self.assertEqual(recipe["question_layout_resolved"]["layout_version"], "dominant-v1")
+        self.assertEqual(result["question_layout"], "dominant-v1")
         self.assertEqual(recipe["credit"], "Publisher · Interview · Published 24 Nov 2026")
         self.assertEqual(recipe["timing_provenance"]["word_end_timing"], "estimated")
         self.run_qa("run-two")
@@ -251,9 +255,49 @@ class QaWorkflowTests(unittest.TestCase):
         for call in (self.caption, self.audio, self.video, self.asr, self.refine, self.select, self.inspect):
             call.assert_not_called()
         revised = json.loads(Path(result["clips"][0]["recipe_path"]).read_text())
+        self.assertEqual(revised["question_layout"], "legacy-single-v1")
+        self.assertEqual(self.render.call_args.kwargs["question_layout"], "legacy-single-v1")
         self.assertIsNone(revised["highlight_phrase"])
         self.assertEqual(revised["end"], 39)
         self.assertEqual(revised["transcript_sha256"], sha256_file(revised["transcript_path"]))
+
+    def test_new_run_profile_and_override_layout_precedence(self):
+        self.run_qa("profile-choice", profile={**self.profile, "template_version": "qa-v2-reference",
+            "question_layout": "legacy-single-v1"})
+        self.assertEqual(self.render.call_args.kwargs["question_layout"], "legacy-single-v1")
+        self.run_qa("explicit-choice", profile={**self.profile, "question_layout": "legacy-single-v1"},
+            question_layout="dominant-v1")
+        self.assertEqual(self.render.call_args.kwargs["question_layout"], "dominant-v1")
+        with self.assertRaisesRegex(PipelineError, "Unknown question_layout"):
+            self.run_qa("bad-layout", question_layout="future-v99")
+
+    def test_revision_saved_layout_wins_and_explicit_override_migrates_without_ingestion(self):
+        source = self.root / "source.mkv"
+        source.write_bytes(b"local video")
+        self.write_transcript(self.root / "saved-transcript")
+        recipe = {"template_version": "qa-v2-reference", "video_path": str(source),
+            "transcript_path": str(self.root / "saved-transcript/transcript.json"), "start": 20, "end": 40,
+            "question": "Can India cut\nChina out?", "highlight_phrase": "cut China", "credit": "Publisher",
+            "profile": {"question_layout": "dominant-v1"}}
+        path = self.root / "recipe.json"
+        path.write_text(json.dumps(recipe))
+        revise_qa_reel(path, self.root / "old-no-field")
+        self.assertEqual(self.render.call_args.kwargs["question_layout"], "legacy-single-v1")
+        migrated = revise_qa_reel(path, self.root / "migrated", question_layout="dominant-v1")
+        saved = json.loads(Path(migrated["clips"][0]["recipe_path"]).read_text())
+        self.assertEqual(saved["question_layout"], "dominant-v1")
+        self.assertEqual(saved["highlight_phrase"], "cut China")
+        self.assertEqual(saved["question_layout_resolved"]["layout_version"], "dominant-v1")
+        recipe["question_layout"] = "dominant-v1"
+        path.write_text(json.dumps(recipe))
+        revise_qa_reel(path, self.root / "saved-choice")
+        self.assertEqual(self.render.call_args.kwargs["question_layout"], "dominant-v1")
+        recipe["question_layout"] = "unknown-v1"
+        path.write_text(json.dumps(recipe))
+        with self.assertRaisesRegex(PipelineError, "Unknown question_layout"):
+            revise_qa_reel(path, self.root / "bad-choice")
+        for call in (self.caption, self.audio, self.video, self.asr, self.refine, self.select, self.inspect):
+            call.assert_not_called()
 
     def test_validation_and_nonoverwrite_are_enforced(self):
         with self.assertRaisesRegex(PipelineError, "together"):

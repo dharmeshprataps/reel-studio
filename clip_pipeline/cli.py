@@ -93,6 +93,8 @@ def main(argv=None):
     qa_run.add_argument("--start", type=_source_time, help="Known answer start: seconds or MM:SS; requires --end and --question")
     qa_run.add_argument("--end", type=_source_time, help="Known answer end: seconds or MM:SS")
     qa_run.add_argument("--question", help="Known on-screen question; with --start and --end skips discovery")
+    from .qa_reel import QUESTION_LAYOUTS
+    qa_run.add_argument("--question-layout", choices=QUESTION_LAYOUTS, help="Question typography version; defaults to profile or dominant-v1")
     qa_run.add_argument("--highlight-phrase", help="Exact phrase in the question to color peach")
     qa_run.add_argument("--max-clips", type=int, default=1, help="Number of drafts to render; default one")
     qa_run.add_argument("--max-seconds", type=float, default=60, help="Maximum discovered answer duration; complete shorter answers are allowed")
@@ -109,6 +111,7 @@ def main(argv=None):
     qa_revise.add_argument("--output-dir", required=True)
     qa_revise.add_argument("--question")
     qa_revise.add_argument("--highlight-phrase")
+    qa_revise.add_argument("--question-layout", choices=QUESTION_LAYOUTS, help="Override saved typography; missing old recipe versions retain legacy-single-v1")
     qa_revise.add_argument("--crop", type=_source_crop, metavar="X,Y,WIDTH,HEIGHT")
     qa_revise.add_argument("--crop-schedule", help="JSON camera-position schedule; [] clears a saved schedule")
     qa_revise.add_argument("--speaker", help="Bold speaker-name footer")
@@ -203,7 +206,7 @@ def main(argv=None):
                 profile = _qa_profile(args.profile, args.speaker, args.crop)
                 result = run_qa_pipeline(args.url, args.output_dir, profile=profile, source_file=args.source_file,
                     transcript_path=args.transcript, start=args.start, end=args.end, question=args.question,
-                    highlight_phrase=args.highlight_phrase, max_clips=args.max_clips, max_seconds=args.max_seconds,
+                    highlight_phrase=args.highlight_phrase, question_layout=args.question_layout, max_clips=args.max_clips, max_seconds=args.max_seconds,
                     model=args.llm_model, ollama_url=args.ollama_url, language=args.language,
                     cache_dir=args.cache_dir, refine=not args.no_refine, progress=_progress,
                     discover_only=args.discover_only, library_db=None if args.no_library else args.library_db,
@@ -214,7 +217,7 @@ def main(argv=None):
                     library_db=None if args.no_library else args.library_db, progress=_progress)
             else:
                 result = revise_qa_reel(args.recipe, args.output_dir, question=args.question,
-                    highlight_phrase=args.highlight_phrase, crop=args.crop, speaker_name=args.speaker,
+                    highlight_phrase=args.highlight_phrase, question_layout=args.question_layout, crop=args.crop, speaker_name=args.speaker,
                     credit=args.credit, transcript_path=args.transcript, start=args.start, end=args.end, progress=_progress,
                     library_db=None if args.no_library else args.library_db,
                     crop_schedule=_qa_crop_schedule(args.crop_schedule))

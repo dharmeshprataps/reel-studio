@@ -15,7 +15,8 @@ from .cache import ArtifactCache, atomic_json, cache_key
 from .optimized import audio_cache_identity, resolve_profile, transcription_cache_identity
 from .pipeline import PipelineError, RIGHTS, _run, ffmpeg_executable, probe, sha256_file
 from .qa_caption_alignment import align_caption_text
-from .qa_reel import TEMPLATE_VERSION, _crop_pixels, render_qa_reel
+from .qa_reel import (TEMPLATE_VERSION, DEFAULT_QUESTION_LAYOUT, LEGACY_QUESTION_LAYOUT,
+                      _canonical_question, _question_layout_version, _crop_pixels, render_qa_reel)
 from .transcription import refine_audio_range, transcribe_audio, transcript_srt, validate_transcript
 from .youtube import download_youtube, download_youtube_audio, inspect_youtube, normalize_youtube_url
 from .youtube_captions import fetch_youtube_captions
@@ -44,6 +45,7 @@ def _profile(value):
     result = copy.deepcopy(value)
     if result.get("template_version", TEMPLATE_VERSION) != TEMPLATE_VERSION:
         raise PipelineError("Q&A profile must use the approved qa-v2-reference template")
+    result["question_layout"] = _question_layout_version(result.get("question_layout", DEFAULT_QUESTION_LAYOUT))
     result["speaker_name"] = _text(result.get("speaker_name"), "profile speaker_name")
     for field in ("publication_date", "interview_date"):
         if result.get(field):
@@ -248,15 +250,19 @@ def _qa_check(video_path, directory):
 def _render_one(video, transcript, directory, recipe):
     transcript_record = _save_transcript(directory.parent / (directory.name + "-transcript"), transcript)
     recipe = {**recipe, "schema_version": 1, "template_version": TEMPLATE_VERSION,
+        "question_layout": _question_layout_version(recipe.get("question_layout", DEFAULT_QUESTION_LAYOUT)),
         "video_path": video["path"], "source_sha256": video.get("sha256") or sha256_file(video["path"]),
         "transcript_path": transcript_record["path"], "transcript_sha256": transcript_record["sha256"],
         "publication_status": "not_published"}
     manifest = render_qa_reel(video["path"], transcript, directory, start=recipe["start"], end=recipe["end"],
         question=recipe["question"], credit=recipe["credit"], crop=recipe.get("crop"),
         speaker_name=recipe.get("speaker_name"), highlight_phrase=recipe.get("highlight_phrase"),
-        subtitle_corrections=recipe.get("subtitle_corrections"),
+        subtitle_corrections=recipe.get("subtitle_corrections"), question_layout=recipe["question_layout"],
         crop_schedule=recipe.get("crop_schedule", recipe.get("profile", {}).get("crop_schedule")))
     checks = _qa_check(manifest["video_path"], directory)
+    recipe.pop("question_layout_resolved", None)
+    if manifest.get("text_layout", {}).get("question"):
+        recipe["question_layout_resolved"] = manifest["text_layout"]["question"]
     recipe.update(output_video_path=manifest["video_path"], output_sha256=manifest["video_sha256"], machine_checks=checks)
     atomic_json(directory / "recipe.json", recipe)
     return {"id": directory.name, "video_path": manifest["video_path"], "recipe_path": str(directory / "recipe.json"),
@@ -267,9 +273,11 @@ def _render_one(video, transcript, directory, recipe):
 def run_qa_pipeline(url, output_dir, *, profile, source_file=None, transcript_path=None, start=None, end=None,
                     question=None, highlight_phrase=None, max_clips=1, max_seconds=60, model="qwen3:8b",
                     ollama_url="http://127.0.0.1:11434", language=None, cache_dir=None, refine=True, progress=None,
-                    discover_only=False, library_db=None, crop_schedule=None):
+                    discover_only=False, library_db=None, crop_schedule=None, question_layout=None):
     canonical = normalize_youtube_url(url)
     profile = _profile(profile)
+    if question_layout is not None:
+        profile["question_layout"] = _question_layout_version(question_layout)
     if crop_schedule is not None:
         profile["crop_schedule"] = copy.deepcopy(crop_schedule)
     language = language or profile.get("language")
@@ -284,7 +292,9 @@ def run_qa_pipeline(url, output_dir, *, profile, source_file=None, transcript_pa
         question = _text(question, "question")
         if end <= start:
             raise PipelineError("Require start < end")
-        if highlight_phrase is not None and highlight_phrase not in question:
+        if highlight_phrase is not None:
+            highlight_phrase = _canonical_question(highlight_phrase)
+        if highlight_phrase is not None and (not highlight_phrase or highlight_phrase not in _canonical_question(question)):
             raise PipelineError("highlight_phrase must occur in question")
         if discover_only:
             raise PipelineError("--discover-only is for discovery, not an exact cut")
@@ -295,7 +305,8 @@ def run_qa_pipeline(url, output_dir, *, profile, source_file=None, transcript_pa
             raise PipelineError(f"Missing {label}: {value}")
     cache = ArtifactCache(cache_dir or Path.cwd() / ".cache" / "clip_pipeline")
     root, report = _new_run(output_dir, mode="exact" if exact else "discovery", profile=profile,
-        source_url=canonical, transcript_origin=None, caption_fallback_reason=None, discover_only=bool(discover_only))
+        source_url=canonical, transcript_origin=None, caption_fallback_reason=None, discover_only=bool(discover_only),
+        question_layout=profile["question_layout"])
     def speech_progress(update):
         report["last_progress"] = {"stage": "transcript", **update}
         atomic_json(root / "run.json", report)
@@ -410,6 +421,7 @@ def run_qa_pipeline(url, output_dir, *, profile, source_file=None, transcript_pa
                 moment["endpoint_verified_against_audio"] = False
                 recipe = {**moment, "profile": profile, "source_url": canonical, "source": source,
                     "speaker_name": profile["speaker_name"], "credit": _credit(profile, source),
+                    "question_layout": profile["question_layout"],
                     "crop": profile.get("crop"), "crop_schedule": profile.get("crop_schedule"), "rights": profile["rights"],
                     "publisher": profile.get("publisher") or source.get("uploader"), "show": profile.get("show"),
                     "publication_date": profile.get("publication_date") or source.get("upload_date"),
@@ -437,7 +449,7 @@ def run_qa_pipeline(url, output_dir, *, profile, source_file=None, transcript_pa
 
 def revise_qa_reel(recipe_path, output_dir, *, question=None, highlight_phrase=None, crop=None,
                    speaker_name=None, credit=None, transcript_path=None, start=None, end=None, progress=None,
-                   library_db=None, crop_schedule=None):
+                   library_db=None, crop_schedule=None, question_layout=None):
     recipe_path = Path(recipe_path).expanduser().resolve()
     try:
         recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
@@ -447,13 +459,16 @@ def revise_qa_reel(recipe_path, output_dir, *, question=None, highlight_phrase=N
         raise PipelineError("Q&A recipe must be an object")
     if recipe.get("template_version") != TEMPLATE_VERSION:
         raise PipelineError("Revision requires the approved qa-v2-reference template")
+    # Resolve missing legacy fields before entering a render path whose default is new.
+    recipe["question_layout"] = _question_layout_version(question_layout if question_layout is not None
+        else recipe.get("question_layout", LEGACY_QUESTION_LAYOUT))
     for key, value in {"question": question, "highlight_phrase": highlight_phrase, "crop": crop, "crop_schedule": crop_schedule,
         "speaker_name": speaker_name, "credit": credit, "start": start, "end": end}.items():
         if value is not None:
             recipe[key] = value
     if crop_schedule is not None:
         recipe["profile"] = {**recipe.get("profile", {}), "crop_schedule": copy.deepcopy(crop_schedule)}
-    if question is not None and highlight_phrase is None and recipe.get("highlight_phrase") and recipe["highlight_phrase"] not in question:
+    if question is not None and highlight_phrase is None and recipe.get("highlight_phrase") and recipe["highlight_phrase"] not in _canonical_question(question):
         recipe["highlight_phrase"] = None
     if recipe.get("highlight_phrase") == "":
         recipe["highlight_phrase"] = None
@@ -461,7 +476,9 @@ def revise_qa_reel(recipe_path, output_dir, *, question=None, highlight_phrase=N
     if recipe["end"] <= recipe["start"]:
         raise PipelineError("Require start < end")
     _text(recipe.get("question"), "question")
-    if recipe.get("highlight_phrase") and recipe["highlight_phrase"] not in recipe["question"]:
+    if recipe.get("highlight_phrase"):
+        recipe["highlight_phrase"] = _canonical_question(recipe["highlight_phrase"])
+    if recipe.get("highlight_phrase") and recipe["highlight_phrase"] not in _canonical_question(recipe["question"]):
         raise PipelineError("highlight_phrase must occur in the revised question")
     _crop_pixels(recipe.get("crop"), 10000, 10000)
     def local_path(value):
@@ -477,7 +494,8 @@ def revise_qa_reel(recipe_path, output_dir, *, question=None, highlight_phrase=N
     if recipe["end"] > video["media"]["duration"] + .01:
         raise PipelineError("Revised answer ends after the source")
     root, report = _new_run(output_dir, mode="revision", revision_of=str(recipe_path),
-        source_url=recipe.get("source_url") or recipe.get("source", {}).get("canonical_url"))
+        source_url=recipe.get("source_url") or recipe.get("source", {}).get("canonical_url"),
+        question_layout=recipe["question_layout"])
     try:
         with _stage(root, report, "render", progress):
             recipe["revision_of"] = str(recipe_path)

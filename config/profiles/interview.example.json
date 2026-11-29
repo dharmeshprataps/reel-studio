@@ -10,5 +10,6 @@
   "rights": {
     "status": "unverified",
     "evidence": "Record the actual source permission here when available."
-  }
+  },
+  "question_layout": "dominant-v1"
 }

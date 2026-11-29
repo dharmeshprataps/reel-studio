@@ -6,11 +6,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from clip_pipeline.captions import FONT_PATHS, write_clip_captions
 from clip_pipeline.pipeline import PipelineError
-from clip_pipeline.qa_reel import _correct_transcript, _crop_filter, _crop_pixels, _decorate_captions, _text_layout, render_qa_reel
+from clip_pipeline.qa_reel import _correct_transcript, _crop_filter, _crop_pixels, _decorate_captions, _text_layout, render_qa_reel, REFERENCE_BOLD_FONTS
 
 
 class QAReelTests(unittest.TestCase):
@@ -40,6 +40,96 @@ class QAReelTests(unittest.TestCase):
                     self.assertIsNotNone(blank.crop(box).getchannel("A").getbbox())
             self.assertLessEqual(layouts["question"]["bounds"][3], 325)
             self.assertGreaterEqual(layouts["credit"]["bounds"][1], 1688)
+
+    def decorate(self, question, highlight=None, layout="dominant-v1"):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        captions = write_clip_captions({"segments": [{"start": 1, "end": 2,
+            "text": "The complete answer."}]}, 0, 3, Path(temp.name) / "caption.ass")
+        result = _decorate_captions(captions, question, "Show / Publisher", speaker_name="Guest",
+            highlight_phrase=highlight, question_layout=layout)
+        return result, Path(captions["overlay_path"]).parent
+
+    def test_accepted_default_matches_preview_glyphs_and_persists_on_cues(self):
+        result, assets = self.decorate("Why can’t India cut China out?", "cut China out?")
+        q = result["question"]
+        self.assertEqual(q["font_size"], 88)
+        self.assertEqual([line["text"] for line in q["lines"]], ["Why can’t India", "cut China out?"])
+        self.assertEqual([line["bounds"][1] for line in q["lines"]], [140, 238])
+        self.assertEqual(q["lines"][1]["highlight_spans"][0]["text"], "cut China out?")
+        if str(REFERENCE_BOLD_FONTS[0]) == q["font_path"]:
+            self.assertEqual(q["lines"][0]["bounds"], [218, 140, 862, 221])
+            self.assertEqual(q["lines"][1]["bounds"], [232, 238, 848, 303])
+        with Image.open(assets / "blank.png") as blank, Image.open(assets / "cue-0000.png") as cue:
+            self.assertIsNone(ImageChops.difference(blank.crop((0, 0, 1080, 356)),
+                cue.crop((0, 0, 1080, 356))).getbbox())
+            colors = {color for _, color in blank.getcolors(1080 * 1920)}
+            self.assertIn((255, 203, 132, 255), colors)
+            self.assertIn((250, 252, 254, 255), colors)
+            expected = Image.new("RGBA", (1080, 356), (13, 19, 24, 255))
+            expected_draw = ImageDraw.Draw(expected)
+            font = ImageFont.truetype(q["font_path"], 88)
+            for line, color in zip(q["lines"], ((250, 252, 254, 255), (255, 203, 132, 255))):
+                expected_draw.text(tuple(line["draw_position"]), line["text"], font=font, fill=color)
+            self.assertEqual(blank.crop((0, 0, 1080, 356)).tobytes(), expected.tobytes())
+        self.assertEqual(result["speaker"]["font_size"], 42)
+        self.assertEqual(result["subtitles"]["font_size"], 42)
+
+    def test_short_and_long_unicode_questions_preserve_words_and_safe_bounds(self):
+        for text in ("Why?", "ÁÉÍÓÚ and e\u0301 stay clear?",
+                     "Can São Paulo’s cafés change trade?"):
+            with self.subTest(text=text):
+                result, _ = self.decorate(text)
+                q = result["question"]
+                self.assertEqual(" ".join(q["display_text"].split()), text)
+                self.assertGreaterEqual(q["font_size"], 72)
+                self.assertLessEqual(len(q["lines"]), 2)
+                for line in q["lines"]:
+                    left, top, right, bottom = line["bounds"]
+                    self.assertGreaterEqual(left, 60)
+                    self.assertLessEqual(right, 1020)
+                    self.assertGreaterEqual(top, 0)
+                    self.assertLessEqual(bottom, 355)
+                if len(q["lines"]) == 2:
+                    self.assertLessEqual(q["lines"][0]["bounds"][3] + 12, q["lines"][1]["bounds"][1])
+                else:
+                    self.assertEqual(q["font_size"], 88)
+
+    def test_unfit_words_and_too_many_explicit_lines_fail_without_tiny_font(self):
+        for text in ("W" * 40 + "?", "A very long question " * 12 + "?", "Why?\nHow?\nWhen?"):
+            with self.subTest(text=text), self.assertRaisesRegex(PipelineError, "72px|two nonempty"):
+                self.decorate(text)
+
+    def test_manual_wrap_maps_exact_highlight_across_lines_and_only_first_occurrence(self):
+        text = "Can India cut\nChina, or cut China?"
+        result, _ = self.decorate(text, "cut China")
+        q = result["question"]
+        self.assertEqual([row["text"] for row in q["lines"]], text.splitlines())
+        self.assertEqual(q["text"], "Can India cut China, or cut China?")
+        self.assertEqual([span["text"] for row in q["lines"] for span in row["highlight_spans"]], ["cut", "China"])
+        self.assertEqual(q["highlight_span"], [10, 19])
+
+    def test_legacy_version_retains_old_font_position_and_unknown_version_fails(self):
+        result, _ = self.decorate("Why?", layout="legacy-single-v1")
+        q = result["question"]
+        self.assertEqual(q["font_size"], 60)
+        self.assertEqual(len(q["lines"]), 1)
+        self.assertEqual((q["bounds"][1] + q["bounds"][3]) / 2, 270)
+        # Legacy retains the largest fitting size for the selected machine font.
+        longer, _ = self.decorate("Why can’t India cut China out?", "cut China out", "legacy-single-v1")
+        q = longer["question"]
+        self.assertGreaterEqual(q["font_size"], 32)
+        self.assertLessEqual(q["font_size"], 60)
+        draw = ImageDraw.Draw(Image.new("RGBA", (1080, 356)))
+        font = ImageFont.truetype(q["font_path"], q["font_size"])
+        self.assertLessEqual(draw.textlength(q["text"], font=font), 960)
+        if q["font_size"] < 60:
+            next_font = ImageFont.truetype(q["font_path"], q["font_size"] + 2)
+            self.assertGreater(draw.textlength(q["text"], font=next_font), 960)
+        self.assertEqual(len(q["lines"]), 1)
+        self.assertEqual((q["bounds"][1] + q["bounds"][3]) / 2, 270)
+        with self.assertRaisesRegex(PipelineError, "Unknown question_layout"):
+            self.decorate("Why?", layout="future-v99")
 
     def test_correction_preserves_source_timing_and_input(self):
         original = {"segments": [{"start": 3, "end": 4, "words": [{"start": 3, "end": 4, "word": "wrong"}]}]}
