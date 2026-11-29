@@ -497,3 +497,22 @@ class AutomaticReviewTests(unittest.TestCase):
         self.assertEqual(preview["candidates"],[])
         self.assertEqual(preview["held_candidates"][0]["holds"][0]["reason"],status["holds"][0]["reason"])
         with sqlite3.connect(path) as db: self.assertEqual(before,list(db.iterdump()))
+
+    def test_null_permission_provenance_and_null_credit_are_missing_not_text(self):
+        reel=self.reel(1)
+        with self.auto.db(write=True) as db:
+            row=dict(db.execute("SELECT * FROM versions WHERE id=?",(reel["version_id"],)).fetchone())
+            recipe=json.loads(row["recipe_json"]); recipe["rights"]["evidence"]=None
+            Path(row["recipe_path"]).write_text(json.dumps(recipe))
+            db.execute("UPDATE versions SET recipe_json=? WHERE id=?",(json.dumps(recipe),row["id"]))
+            db.execute("DELETE FROM instagram_source_rights WHERE video_id=?",(reel["video_id"],))
+        preview=self.auto.preview(now=self.now)
+        self.assertEqual(preview["candidates"],[])
+        self.assertIn("provenance missing",preview["excluded"][0]["reason"])
+        self.ig.declare_rights(reel["video_id"],"owned","Actual textual fixture ownership declaration restored")
+        recipe["credit"]=None
+        Path(row["recipe_path"]).write_text(json.dumps(recipe))
+        with self.auto.db(write=True) as db: db.execute("UPDATE versions SET recipe_json=? WHERE id=?",(json.dumps(recipe),row["id"]))
+        preview=self.auto.preview(now=self.now)
+        self.assertEqual(preview["candidates"],[])
+        self.assertIn("credit",preview["excluded"][0]["reason"])

@@ -254,7 +254,7 @@ class AutomaticReviewStore(QueuePolicyStore):
         if db.execute("SELECT 1 FROM instagram_jobs WHERE reel_id=?", (row["id"],)).fetchone():
             return "Already has a publication job (including failed/uncertain)"
         recipe = json.loads(row["recipe_json"])
-        if not str(recipe.get("credit", "")).strip() or not str(recipe.get("speaker_name", "")).strip():
+        if any(not isinstance(recipe.get(field),str) or not recipe[field].strip() for field in ("credit","speaker_name")):
             return "Speaker/source/date credit needs inspection and complete metadata"
         return valid_render(db, row, approval=False)
 

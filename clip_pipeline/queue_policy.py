@@ -132,7 +132,7 @@ def valid_render(db, row, approval=True):
         if not a or (a["version_id"], a["sha256"]) != (row["version_id"], row["sha256"]):
             return "Current version lacks exact approval"
     permission = rights(db, row)
-    if permission.get("status") not in CONFIRMED_RIGHTS or not str(permission.get("evidence", "")).strip():
+    if permission.get("status") not in CONFIRMED_RIGHTS or not isinstance(permission.get("evidence"),str) or not permission["evidence"].strip():
         return "Source permission or provenance missing"
     try:
         if _file_hash(row["local_video_path"]) != row["sha256"]:
