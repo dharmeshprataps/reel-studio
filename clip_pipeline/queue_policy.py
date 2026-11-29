@@ -188,7 +188,7 @@ def baseline_provenance(db, candidate):
     if not node or node["id"] != original["id"]:
         return {**result, "status": "baseline_version_mismatch", "reason": "Baseline parent not reached"}
     before, after = json.loads(original["recipe_json"]),json.loads(current["recipe_json"])
-    fields=("source_url","start","end","question","crop","crop_schedule","speaker_name","credit","rights","source_sha256")
+    fields=("source_url","start","end","question","crop","crop_schedule","speaker_name","credit","rights","source_sha256","subtitle_corrections")
     try:
         same = all(before.get(k)==after.get(k) for k in fields) and _file_hash(original["captions_path"])==_file_hash(current["captions_path"])
     except (OSError,TypeError):

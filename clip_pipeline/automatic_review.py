@@ -548,9 +548,11 @@ class AutomaticReviewStore(QueuePolicyStore):
             original = json.loads(row["recipe_json"])
             if str(Path(revised.get("revision_of", "")).resolve()) != row["recipe_path"]:
                 raise LibraryError("Revision must name the exact original recipe")
-            for field in ("source_url", "start", "end", "question", "crop", "crop_schedule", "speaker_name", "credit", "highlight_phrase", "rights", "source_sha256"):
+            for field in ("source_url", "start", "end", "question", "crop", "crop_schedule", "speaker_name", "credit", "highlight_phrase", "rights", "source_sha256", "subtitle_corrections"):
                 if revised.get(field) != original.get(field):
                     raise LibraryError("Visual-only migration changed source/editorial inputs: " + field)
+            if not row.get("captions_path") or artifact(row["captions_path"])["sha256"] != artifact(captions)["sha256"]:
+                raise LibraryError("Typography-only migration changed retained captions")
             for field in ("transcript_path", "video_path"):
                 if not original.get(field) or not revised.get(field):
                     raise LibraryError("Cached source and transcript are required; no rediscovery/ASR")
@@ -637,6 +639,14 @@ class AutomaticReviewStore(QueuePolicyStore):
                 checked_target = check_artifact(record.get("artifact"))
                 if record["kind"] == "targeted_audio_audition" and Path(checked_target["path"]).suffix.lower() not in {".wav", ".mp3", ".m4a", ".mp4", ".flac"}:
                     raise LibraryError("Targeted audition requires actual playable audio/video artifact")
+                if record["kind"] == "targeted_audio_audition" and checked_target["sha256"] != row["sha256"]:
+                    recipe = json.loads(row["recipe_json"])
+                    parent_sha = recipe.get("source_sha256")
+                    parent_path = recipe.get("video_path") or recipe.get("source_path")
+                    if not parent_sha or not parent_path or record.get("parent_source_sha256") != parent_sha or checked_target["sha256"] != parent_sha or artifact(parent_path)["sha256"] != parent_sha:
+                        raise LibraryError("Targeted hold audio must be actual current render or verified cached parent source; declared render hash alone is insufficient")
+                    if region[1] < recipe["start"] or region[0] > recipe["end"]:
+                        raise LibraryError("Targeted source audition range does not overlap the held answer")
             db.execute("INSERT OR IGNORE INTO automatic_hold_events(reel_id,version_id,action,resolves_id,actor,reason,evidence_json,created_at) VALUES(?,?,'resolve',?,?,?,?,?)",
                        (row["id"], row["version_id"], hold_id, payload["review_actor"], payload["findings"], _json({"receipt": checked}), _stamp(now)))
         return {"hold_id": hold_id, "resolved": True}

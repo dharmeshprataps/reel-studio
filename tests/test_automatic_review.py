@@ -361,7 +361,7 @@ class AutomaticReviewTests(unittest.TestCase):
             self.assertEqual(len(holds(db, reel["reel_id"])), 1)
             self.assertEqual(db.execute("SELECT count(*) FROM instagram_version_approvals").fetchone()[0], 0)
 
-    def test_selected_visual_revision_import_cas_prevents_concurrent_user_approval(self):
+    def dominant_revision_fixture(self):
         reel = self.reel(1, layout="legacy-single-v1")
         preview = self.auto.preview(now=self.now, reel_ids=[reel["reel_id"]])["candidates"][0]
         original_path = Path(preview["recipe"]["path"])
@@ -378,6 +378,10 @@ class AutomaticReviewTests(unittest.TestCase):
         (folder/"captions.srt").write_text((original_path.parent/"captions.srt").read_text())
         revised = {**original, "question_layout":"dominant-v1", "revision_of": str(original_path), "output_video_path": str(output), "output_sha256":artifact(output)["sha256"]}
         path = folder/"recipe.json"; path.write_text(json.dumps(revised))
+        return reel,preview,path
+
+    def test_selected_visual_revision_import_cas_prevents_concurrent_user_approval(self):
+        reel,preview,path=self.dominant_revision_fixture()
         self.ig.review_reel(reel["reel_id"], "approved", actor="user", now=self.now)
         with self.assertRaisesRegex(LibraryError, "approved/assigned"):
             self.auto.import_dominant_revision(reel["reel_id"], path, expected_state=preview["state_token"], actor="/root/inspector", now=self.now)
@@ -435,3 +439,42 @@ class AutomaticReviewTests(unittest.TestCase):
         self.assertIn("model_id",evaluated)
         with self.auto.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM queue_evaluation_events").fetchone()[0],1)
+
+    def test_typography_import_rejects_changed_negation_and_subtitle_corrections_then_accepts_identical_caption(self):
+        reel,preview,path=self.dominant_revision_fixture()
+        captions=path.parent/"captions.srt"
+        original_captions=captions.read_bytes()
+        original_recipe=path.read_text()
+        captions.write_text("1\n00:00:00,000 --> 00:00:01,000\nA CHANGED answer with negation removed.\n")
+        with self.assertRaisesRegex(LibraryError,"changed retained captions"):
+            self.auto.import_dominant_revision(reel["reel_id"],path,expected_state=preview["state_token"],actor="/root/inspector",now=self.now)
+        captions.write_bytes(original_captions)
+        recipe=json.loads(original_recipe); recipe["subtitle_corrections"]={"not possible":"possible"}
+        path.write_text(json.dumps(recipe))
+        with self.assertRaisesRegex(LibraryError,"subtitle_corrections"):
+            self.auto.import_dominant_revision(reel["reel_id"],path,expected_state=preview["state_token"],actor="/root/inspector",now=self.now)
+        path.write_text(original_recipe)
+        result=self.auto.import_dominant_revision(reel["reel_id"],path,expected_state=preview["state_token"],actor="/root/inspector",now=self.now)
+        self.assertTrue(result["new_review_required"])
+        self.assertEqual(result["previous_version_id"],reel["version_id"])
+        with self.auto.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM automatic_revision_events").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM instagram_version_approvals").fetchone()[0],0)
+
+    def test_unrelated_playable_audio_cannot_resolve_explicit_linguistic_hold(self):
+        reel=self.reel(1)
+        run=self.auto.begin("activation",self.roles,now=self.now)
+        held=self.auto.record_hold(reel["reel_id"],category="linguistic",reason="Explicit numeric word requires actual targeted source audition.",actor="/root/inspector",evidence=artifact(self.receipt),now=self.now)
+        with self.auto.db() as db:
+            hold=dict(db.execute("SELECT * FROM automatic_hold_events WHERE id=?",(held["hold_id"],)).fetchone())
+            row=dict(db.execute("SELECT * FROM versions WHERE id=?",(reel["version_id"],)).fetchone())
+        unrelated=self.root/"unrelated.mp4"; unrelated.write_bytes(b"unrelated fixture audio material")
+        resolution={"hold_id":held["hold_id"],"hold_category":"linguistic","version_id":row["id"],"render_sha256":row["sha256"],"inspection_actor":"/root/inspector","review_actor":"/root/reviewer","authorization":"Issue29 permits resolving only actual independently reviewed evidence.","findings":"This deliberately unrelated fixture artifact must not clear the held word.","artifacts":[artifact(unrelated)],
+                    "targeted_resolving_evidence":[{"kind":"targeted_audio_audition","findings":"Fixture claims this region resolves the word but actual artifact belongs elsewhere.","source_range":[5,6],"render_sha256":row["sha256"],"artifact":artifact(unrelated)}]}
+        review=self.root/"hold-review.json"
+        review.write_text(json.dumps({"actor":"/root/reviewer","hold_id":held["hold_id"],"hold_digest":digest(hold),"resolution_digest":evidence_digest(resolution),"verdict":"approved"}))
+        resolution["independent_review_receipt"]=artifact(review)
+        path=self.root/"hold-resolution.json"; path.write_text(json.dumps(resolution))
+        with self.assertRaisesRegex(LibraryError,"actual current render or verified cached parent"):
+            self.auto.resolve_hold(held["hold_id"],receipt=artifact(path),now=self.now)
+        with self.auto.db() as db: self.assertEqual(len(holds(db,reel["reel_id"])),1)
