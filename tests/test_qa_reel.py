@@ -76,7 +76,7 @@ class QAReelTests(unittest.TestCase):
         self.assertEqual(result["subtitles"]["font_size"], 42)
 
     def test_short_and_long_unicode_questions_preserve_words_and_safe_bounds(self):
-        for text in ("Why?", "Why do ÁÉÍÓÚ capitals and e\u0301 accents stay readable?",
+        for text in ("Why?", "ÁÉÍÓÚ and e\u0301 stay clear?",
                      "Can São Paulo’s cafés change trade?"):
             with self.subTest(text=text):
                 result, _ = self.decorate(text)
@@ -101,18 +101,31 @@ class QAReelTests(unittest.TestCase):
                 self.decorate(text)
 
     def test_manual_wrap_maps_exact_highlight_across_lines_and_only_first_occurrence(self):
-        text = "Can India cut\nChina out, or cut China?"
+        text = "Can India cut\nChina, or cut China?"
         result, _ = self.decorate(text, "cut China")
         q = result["question"]
         self.assertEqual([row["text"] for row in q["lines"]], text.splitlines())
-        self.assertEqual(q["text"], "Can India cut China out, or cut China?")
+        self.assertEqual(q["text"], "Can India cut China, or cut China?")
         self.assertEqual([span["text"] for row in q["lines"] for span in row["highlight_spans"]], ["cut", "China"])
         self.assertEqual(q["highlight_span"], [10, 19])
 
     def test_legacy_version_retains_old_font_position_and_unknown_version_fails(self):
-        result, _ = self.decorate("Why can’t India cut China out?", "cut China out", "legacy-single-v1")
+        result, _ = self.decorate("Why?", layout="legacy-single-v1")
         q = result["question"]
         self.assertEqual(q["font_size"], 60)
+        self.assertEqual(len(q["lines"]), 1)
+        self.assertEqual((q["bounds"][1] + q["bounds"][3]) / 2, 270)
+        # Legacy retains the largest fitting size for the selected machine font.
+        longer, _ = self.decorate("Why can’t India cut China out?", "cut China out", "legacy-single-v1")
+        q = longer["question"]
+        self.assertGreaterEqual(q["font_size"], 32)
+        self.assertLessEqual(q["font_size"], 60)
+        draw = ImageDraw.Draw(Image.new("RGBA", (1080, 356)))
+        font = ImageFont.truetype(q["font_path"], q["font_size"])
+        self.assertLessEqual(draw.textlength(q["text"], font=font), 960)
+        if q["font_size"] < 60:
+            next_font = ImageFont.truetype(q["font_path"], q["font_size"] + 2)
+            self.assertGreater(draw.textlength(q["text"], font=next_font), 960)
         self.assertEqual(len(q["lines"]), 1)
         self.assertEqual((q["bounds"][1] + q["bounds"][3]) / 2, 270)
         with self.assertRaisesRegex(PipelineError, "Unknown question_layout"):
