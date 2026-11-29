@@ -31,7 +31,7 @@ def main(argv=None):
     sub.add_parser("enable", help="Explicit reviewed operator activation")
     sub.add_parser("disable", help="Disable new automatic approvals/model/JIT, retain all history/jobs")
     prepare = sub.add_parser("prepare", help="Select/check cached candidates; never claim inspection")
-    prepare.add_argument("--slot", choices=["morning", "afternoon", "evening"], default="morning")
+    prepare.add_argument("--slot", choices=["morning", "afternoon", "evening", "activation"], default="morning")
     prepare.add_argument("--dry-run", action="store_true")
     prepare.add_argument("--roles", help="Actual role manifest JSON for a durable run")
     prepare.add_argument("--run-id", help="Resume the same durable run")

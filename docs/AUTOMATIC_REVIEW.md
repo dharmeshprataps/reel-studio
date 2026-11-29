@@ -34,7 +34,7 @@ The coordinator first records a consistent SQLite backup, current policy/setting
 ```sh
 python scripts/reel_automatic_review.py --db /absolute/data/reel-library.sqlite3 initialize
 python scripts/reel_automatic_review.py --db /absolute/data/reel-library.sqlite3 enable
-python scripts/reel_automatic_review.py --db /absolute/data/reel-library.sqlite3 rank --cadence daily
+python scripts/reel_automatic_review.py --db /absolute/data/reel-library.sqlite3 rank --cadence readiness
 ```
 
 Create an actual run-role manifest JSON. Each artifact reference is `{ "path": "/absolute/path", "sha256": "actual SHA256" }`. `intake_receipt` must contain `agent_id` matching intake; research must contain `researcher_agent` or `agent_id` matching research. `resource_manifest` is the actual resource handoff. The manifest itself contains these actual roles and is hashed by the CLI; registration checks the content. Do not invent role names for workers that have not been created.
@@ -57,7 +57,7 @@ Create an actual run-role manifest JSON. Each artifact reference is `{ "path": "
 python scripts/reel_automatic_review.py --db /absolute/data/reel-library.sqlite3 prepare --slot morning --roles /actual/roles.json --reel-id 123 --sample-time 12.2 --output-dir /new/inspection-preparation
 ```
 
-The durable run is unique per account/local-day/slot/policy. Repeating the same completed slot returns its result. An active or expired/uncertain lease blocks another run; time passing does not prove the prior worker stopped. Finish an incomplete run honestly, or use `recover --run-id ID --owner /root --receipt FILE` only after actual worker reconciliation. Recovery cannot steal another slot's newer lease or resume across a local-day boundary.
+For the first bounded operational activation test use `--slot activation`, which shares all target/day/run budgets and leases but does not consume a future morning/afternoon/evening slot. Bootstrap uses readiness with neutral coefficients until the scheduled morning evaluation; before08, daily/weekly execution returns not-due without consuming that day's evaluation. The durable run is unique per account/local-day/slot/policy. Repeating the same completed slot returns its result. An active or expired/uncertain lease blocks another run; time passing does not prove the prior worker stopped. Finish an incomplete run honestly, or use `recover --run-id ID --owner /root --receipt FILE` only after actual worker reconciliation. Recovery cannot steal another slot's newer lease or resume across a local-day boundary.
 
 Preparation saves an immutable state token and an **unreviewed/hold** template with actual artifact identities. The inspector fills findings and viewed frames/times, source-context artifacts, all-cue caption checks, audio assessment/alignment and any actual targeted audition (current rendered MP4 artifact, its exact render SHA and inspected `render_range`), factual limits, unresolved concerns, credit/role/boundary assessments, and actual `inspection_actor`. Do not generate default all-pass text. Save `decision=approve` only if every concern is resolved; otherwise `decision=hold` plus a specific `hold_reason`. Real holds consume an attempt and are linked to a review event.
 

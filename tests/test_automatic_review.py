@@ -409,3 +409,29 @@ class AutomaticReviewTests(unittest.TestCase):
         evidence["resolved_concerns"]=[{"key":"needs_boundary_check","status":"resolved","method":"source_context_positive_margin","positive_margin_seconds":.4,"timing_basis":"source_caption_cue","findings":"Actual fixture context completes the answer and ends four-tenths before the saved cut.","artifacts":[context]}]
         review["evidence_digest"]=evidence_digest(evidence)
         self.apply(run,prep,evidence,review)
+
+    def test_targeted_audio_must_bind_current_render_and_real_inspected_range(self):
+        run,prep=self.prepared(self.reel(1))
+        evidence,review=self.receipts(prep)
+        evidence["audio"]={"assessment":"targeted_audition","full_audio_audition":False,"alignment_artifact":evidence["source_context_artifacts"][0],"unresolved":[],
+                           "targeted_audition":[{"findings":"Fixture actual inspector reviewed this exact saved ending region.","artifact":prep["render"],"render_sha256":"f"*64,"render_range":[.2,.9]}]}
+        review["evidence_digest"]=evidence_digest(evidence)
+        with self.assertRaisesRegex(LibraryError,"bind actual current render"):
+            self.apply(run,prep,evidence,review)
+        evidence["audio"]["targeted_audition"][0]["render_sha256"]=evidence["render_sha256"]
+        review["reviewed_artifact_sha256"].append(evidence["render_sha256"])
+        review["evidence_digest"]=evidence_digest(evidence)
+        self.apply(run,prep,evidence,review)
+
+    def test_activation_slot_before08_does_not_consume_scheduled_morning_run_or_model(self):
+        early=self.now-timedelta(hours=4)
+        run=self.auto.begin("activation",self.roles,now=early)
+        self.auto.rank("readiness",dry_run=False,now=early)
+        self.assertFalse(self.auto.rank("daily",dry_run=False,now=early)["due"])
+        self.auto.finish(run["id"],"/root",findings="Initial activation fixture complete; scheduled morning remains due.",now=early)
+        morning=self.auto.begin("morning",self.roles,now=self.now)
+        self.assertNotEqual(run["id"],morning["id"])
+        evaluated=self.auto.rank(due_only=True,dry_run=False,now=self.now)
+        self.assertIn("model_id",evaluated)
+        with self.auto.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM queue_evaluation_events").fetchone()[0],1)

@@ -185,7 +185,7 @@ class AutomaticReviewStore(QueuePolicyStore):
         return live["username"]
 
     def begin(self, slot, roles, *, now=None):
-        if slot not in {"morning", "afternoon", "evening"}:
+        if slot not in {"morning", "afternoon", "evening", "activation"}:
             raise LibraryError("Unknown stock-run slot")
         roles_checked(roles)
         with self.db(write=True) as db:

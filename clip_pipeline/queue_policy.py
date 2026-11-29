@@ -482,6 +482,8 @@ class QueuePolicyStore:
             raise LibraryError("Unknown cadence")
         current = _clock(now)
         local = current.astimezone(ZoneInfo("Asia/Kolkata"))
+        if not dry_run and cadence in {"daily", "weekly"} and local.hour < 8:
+            return {"due": False, "reason": "Scheduled morning evaluation is not due before08 India; use readiness for bootstrap"}
         if due_only:
             if local.hour < 8:
                 return {"due": False}
