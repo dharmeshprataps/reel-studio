@@ -148,3 +148,21 @@ test('a current connection failure is visible and a later retry can recover', as
   assert.deepEqual(errors, ['Local service unavailable']);
   assert.deepEqual(records, [{ configured: true }]);
 });
+
+test('automatic stock panel separates cover, policy points, frozen jobs and actual evidence limits', () => {
+  const html = instagramViewHTML(status({
+    automatic_stock: {enabled:true,parameters:{quality_version:'auto-quality-v1',model_version:'queue-performance-v1',limitations:'Four comparable posts; source effects remain zero.'},
+      ready_cover:{total:3,target:10,eligible_unused:2,scheduled_valid:1,shortfall:7},jit_minutes:60,remaining_today_slots:2,next_day_slots:5,
+      next_slot:{scheduled_at:'2026-11-29T12:30:00+00:00',job_id:8},holds:[{reel_id:59,reason:'Numeric word <uncertain>'}],last_runs:[{local_day:'2026-11-29',slot:'morning',state:'incomplete'}],
+      active_plan:{payload:{entries:[{reel_id:123,editorial_points:100,source_effect:0,source_count:3,reason:'Saved baseline order'}]}}},
+    ranked_reels:[{reel_id:123,question:'Why?',score:100,reasons:['Saved baseline order'],blockers:[],eligible:true}]
+  }));
+  assert.match(html,/Ready cover 3\/10/);
+  assert.match(html,/2 approved unused \+ 1 valid future jobs/);
+  assert.match(html,/shortfall 7/);
+  assert.match(html,/already frozen/);
+  assert.match(html,/queue priority/);
+  assert.match(html,/Four comparable posts; source effects remain zero/);
+  assert.match(html,/Numeric word &lt;uncertain&gt;/);
+  assert.match(html,/\/api\/instagram\/automatic\/history/);
+});

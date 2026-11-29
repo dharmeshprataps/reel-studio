@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import fcntl
 import json
+import sqlite3
 import re
 import threading
 from datetime import datetime, timedelta, timezone
@@ -242,7 +243,7 @@ class InstagramService:
             counts = {row["status"]: row["n"] for row in db.execute(
                 "SELECT status,count(*) n FROM instagram_jobs WHERE account_id=? GROUP BY status", (config.get("active_account_id"),))}
         compact = [{key: row.get(key) for key in ("reel_id", "video_id", "version_id", "question", "score", "editorial_score",
-                   "performance_adjustment", "reasons", "blockers", "eligible", "rights_status")} for row in ranked[:30]]
+                   "performance_adjustment", "reasons", "blockers", "eligible", "rights_status", "queue_policy")} for row in ranked[:30]]
         return {"configured": configured, "connected": connected, "expected_username": config["expected_username"],
             "account": account, "oauth": {**{key: config.get(key, "") for key in ("app_id", "config_id", "expected_page_id", "redirect_uri", "graph_version")},
                 "callback_ready": bool(self.callback), "callback_url": config["redirect_uri"],
@@ -253,9 +254,19 @@ class InstagramService:
                 "published": counts.get("published", 0), "failed": counts.get("failed", 0), "uncertain": counts.get("uncertain", 0)},
             "ranked_reels": compact, "queue": jobs, "metrics": self.store.list_metrics(),
             "account_profile": self._account_profile_status(),
+            "automatic_stock": self._automatic_stock_status(),
             "worker": {"running": bool(self._thread and self._thread.is_alive()), "last_tick": self.last_tick, "error": self.worker_error},
             "power_guard": self.power_guard.status() if self.power_guard else None,
             "connection_error": error}
+
+    def _automatic_stock_status(self):
+        from .queue_policy import QueuePolicyStore
+        try:
+            result = QueuePolicyStore(self.store.dbpath).status(now=self.clock())
+            result["refresh_error"] = getattr(self, "ranking_error", None) or getattr(self.store, "policy_plan_error", None)
+            return result
+        except (LibraryError, ValueError, sqlite3.Error):
+            return {"enabled": False, "error": "Automatic stock status unavailable"}
 
     def _account_profile_status(self):
         """Read only cached account observations; status never contacts Meta."""
@@ -323,6 +334,13 @@ class InstagramService:
             current = self.clock()
             self.last_tick = current.isoformat()
             settings = self._config()
+            # Offline cached evaluation must survive unavailable Meta credentials.
+            from .queue_policy import QueuePolicyStore
+            try:
+                QueuePolicyStore(self.store.dbpath).rank(due_only=True, dry_run=False, now=current)
+                self.ranking_error = None
+            except (LibraryError, sqlite3.Error, ValueError, OSError):
+                self.ranking_error = "Cached queue evaluation failed; prior model retained. Existing jobs retain recovery guards."
             if not settings["enabled"]:
                 return
             credentials = self._credentials()
@@ -488,10 +506,12 @@ class InstagramService:
             rights = db.execute("SELECT status FROM instagram_source_rights WHERE video_id=?", (row["video_id"],)).fetchone() if row else None
             version = db.execute("SELECT recipe_json FROM versions WHERE id=?", (job["version_id"],)).fetchone()
             approval = db.execute("SELECT version_id,sha256 FROM instagram_version_approvals WHERE reel_id=?", (job["reel_id"],)).fetchone()
+            from .queue_policy import approval_account_matches
+            origin_matches = approval_account_matches(db, job["reel_id"], job["account_id"])
             recipe_rights = json.loads(version[0]).get("rights", {}) if version else {}
             right_status = rights[0] if rights else recipe_rights.get("status", "unverified") if isinstance(recipe_rights, dict) else "unverified"
         from .instagram_queue import CONFIRMED_RIGHTS
-        if (not row or row["status"] != "approved" or row["version_id"] != job["version_id"]
+        if (not origin_matches or not row or row["status"] != "approved" or row["version_id"] != job["version_id"]
                 or not approval or approval["version_id"] != job["version_id"] or approval["sha256"] != job["sha256"]
                 or right_status not in CONFIRMED_RIGHTS):
             raise LibraryError("Approval, source permission, or render version changed during upload; publication was stopped")

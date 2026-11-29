@@ -416,6 +416,11 @@ class InstagramStore:
                         event_id = db.execute("""INSERT INTO reel_review_events(reel_id,version_id,sha256,actor,decision,note,reviewed_at)
                             VALUES(?,?,?,?,?,?,?)""", (reel_id, row["version_id"], row["sha256"], actor, decision, note, stamp)).lastrowid
                         event = dict(db.execute("SELECT * FROM reel_review_events WHERE id=?", (event_id,)).fetchone())
+                        from .queue_policy import exists as policy_table_exists
+                        if decision in {"reviewed", "blocked", "archived"} and note and policy_table_exists(db, "automatic_hold_events"):
+                            db.execute("INSERT INTO automatic_hold_events(reel_id,version_id,action,actor,reason,evidence_json,created_at) VALUES(?,?,'hold',?,?,?,?)",
+                                (reel_id, row["version_id"], actor, "Explicit review hold: " + note,
+                                 _json({"review_event_id": event_id, "category": "explicit_review"}), stamp))
         return {"reel": self.library.get_reel(reel_id), "review_event": event, "skipped": skipped,
                 "reason": "Daily review target already met" if skipped else None, "review_date": day}
 
@@ -468,7 +473,9 @@ class InstagramStore:
             db.execute("DELETE FROM instagram_version_approvals WHERE reel_id=?", (reel_id,))
         return {"reel_id": reel_id, "approved": False}
 
-    def _ranked(self, db, account_id):
+    def _ranked(self, db, account_id, *, raw_editorial=False):
+        from .queue_policy import enabled as automatic_enabled, ranked_with_plan, approval_account_matches
+        automatic = automatic_enabled(db, account_id)
         settings = self._settings(db)
         rows = db.execute("""SELECT r.*,v.youtube_id,v.title source_title,x.id version_id,x.sha256,
             x.local_video_path,x.captions_path,x.recipe_json FROM reels r JOIN videos v ON v.id=r.video_id
@@ -477,7 +484,7 @@ class InstagramStore:
         overrides = {r["reel_id"]: dict(r) for r in db.execute("SELECT * FROM instagram_editorial_scores")}
         approvals = {r["reel_id"]: dict(r) for r in db.execute("SELECT * FROM instagram_version_approvals")}
         used = {r["reel_id"]: r["status"] for r in db.execute("SELECT reel_id,status FROM instagram_jobs WHERE account_id=?", (account_id,))}
-        performance = self._performance(db, account_id) if settings["ranking_mode"] == "editorial_then_performance" else {}
+        performance = self._performance(db, account_id) if not automatic and not raw_editorial and settings["ranking_mode"] == "editorial_then_performance" else {}
         result = []
         presentation_config = load_editorial_config()
         for row in rows:
@@ -525,6 +532,8 @@ class InstagramStore:
                 blockers.append("Current render needs approval")
             if rights_status not in CONFIRMED_RIGHTS:
                 blockers.append("Source reuse permission is " + str(rights_status))
+            if not approval_account_matches(db, item["id"], account_id):
+                blockers.append("Automatic approval belongs to another account")
             if item["id"] in used:
                 blockers.append("Already has an Instagram job (" + used[item["id"]] + ")")
             if not Path(item["local_video_path"]).is_file():
@@ -539,6 +548,8 @@ class InstagramStore:
             item["editorial_presentation"] = build_instagram_presentation(
                 recipe, item["sha256"], account_id=account_id, config=presentation_config)
             result.append(item)
+        if automatic and not raw_editorial:
+            return ranked_with_plan(db, account_id, result)
         return sorted(result, key=lambda item: (-item["score"], item["id"]))
 
     def ranked_reels(self, account_id=None, limit=50):
@@ -673,9 +684,28 @@ class InstagramStore:
             account = db.execute("SELECT * FROM instagram_accounts WHERE id=? AND connected=1", (account_id,)).fetchone()
             if account is None:
                 raise LibraryError("Connect the target Instagram account before planning")
+            from .queue_policy import enabled as automatic_enabled
+            automatic = automatic_enabled(db, account_id)
+            if automatic:
+                # Refresh exact-current readiness inside the same reservation transaction.
+                # This never changes the daily/weekly fixed-age model coefficients.
+                from .queue_policy import QueuePolicyStore, neutral_model
+                policy = QueuePolicyStore(self.dbpath)
+                db.execute("SAVEPOINT automatic_readiness")
+                try:
+                    with_model = db.execute("SELECT m.payload_json FROM automatic_control c JOIN approved_queue_plans p ON p.id=c.plan_id JOIN approved_queue_models m ON m.id=p.model_id WHERE c.account_id=?", (account_id,)).fetchone()
+                    policy._rank(db, account_id, current, persist=True, frozen_model=json.loads(with_model[0]) if with_model else neutral_model())
+                    db.execute("RELEASE automatic_readiness")
+                    self.policy_plan_error = None
+                except (LibraryError, sqlite3.Error, ValueError):
+                    db.execute("ROLLBACK TO automatic_readiness")
+                    db.execute("RELEASE automatic_readiness")
+                    self.policy_plan_error = "Current queue plan unavailable; new reservations held, existing jobs retain recovery guards"
+                    return {"created": 0, "job_ids": [], "jobs": [], "time_zone": settings["time_zone"], "daily_limit": 5, "policy_error": self.policy_plan_error}
             eligible = [r for r in self._ranked(db, account_id) if r["eligible"]]
             zone = ZoneInfo(settings["time_zone"])
             local_now = current.astimezone(zone)
+            next_future_seen = False
             for offset in range(days):
                 day = local_now.date() + timedelta(days=offset)
                 count = db.execute("SELECT count(*) FROM instagram_jobs WHERE account_id=? AND local_date=? AND status!='cancelled'", (account_id, day.isoformat())).fetchone()[0]
@@ -688,6 +718,12 @@ class InstagramStore:
                     # Reject nonexistent local wall times at DST transitions.
                     if scheduled.astimezone(zone).replace(tzinfo=None) != local.replace(tzinfo=None) or scheduled <= current:
                         continue
+                    if automatic:
+                        # The next future slot is frozen if already assigned. Later slots
+                        # cannot be reserved around it, and missed slots never catch up.
+                        if next_future_seen or scheduled > current + timedelta(minutes=60):
+                            continue
+                        next_future_seen = True
                     if db.execute("SELECT 1 FROM instagram_jobs WHERE account_id=? AND scheduled_at=?", (account_id, _stamp(scheduled))).fetchone():
                         continue
                     reel = eligible.pop(0)
@@ -700,7 +736,8 @@ class InstagramStore:
                         (account_id, reel["id"], reel["version_id"], reel["sha256"], reel["local_video_path"],
                          reel["question"], caption, _stamp(scheduled), day.isoformat(), slot,
                          settings["time_zone"], reel["score"], _json(reel["reasons"]),
-                         _json({"editorial_presentation": {k: v for k, v in presentation.items() if k != "caption"}}), stamp, stamp)).lastrowid
+                         _json({"editorial_presentation": {k: v for k, v in presentation.items() if k != "caption"},
+                                **({"queue_policy": reel["queue_policy"]} if automatic else {})}), stamp, stamp)).lastrowid
                     created.append(identifier)
                     count += 1
         return {"created": len(created), "job_ids": created, "jobs": [self.get_job(i) for i in created],
@@ -716,6 +753,7 @@ class InstagramStore:
         """
         if type(grace_seconds) is not int or not 0 <= grace_seconds <= 3600:
             raise LibraryError("Grace window must be zero–3600 seconds")
+        from .queue_policy import approval_account_matches
         current = _clock(now)
         selected = None
         with self._db(immediate=True) as db:
@@ -744,6 +782,8 @@ class InstagramStore:
                     reason = "Render changed after scheduling; approve and plan the new version explicitly"
                 elif not approval or approval["version_id"] != row["version_id"] or approval["sha256"] != row["sha256"]:
                     reason = "Current render needs approval"
+                elif not approval_account_matches(db, row["reel_id"], account_id):
+                    reason = "Automatic approval belongs to another account"
                 elif right_status not in CONFIRMED_RIGHTS:
                     reason = "Source reuse permission is not confirmed"
                 else:
