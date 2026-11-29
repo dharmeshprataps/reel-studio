@@ -13,6 +13,7 @@ import unittest
 
 from clip_pipeline.development_queue import DevelopmentQueue, DevelopmentQueueError
 from scripts.reel_development_queue import main
+from test_development_fixtures import ready_ticket, worker_result, intake
 
 
 class DevelopmentQueueTests(unittest.TestCase):
@@ -27,7 +28,10 @@ class DevelopmentQueueTests(unittest.TestCase):
         payload=deepcopy(self.payload)
         if key:payload['ticket_key']=key
         payload.update(updates)
-        return self.queue.upsert_ticket(payload)['ticket']
+        return ready_ticket(self.queue,payload)
+
+    def complete(self,run_id,token,result):
+        return self.queue.complete(run_id,token,worker_result(result))
 
     def claim(self,stage="implementation",agent="implementer",key=None):
         return self.queue.claim(key or self.payload['ticket_key'],stage,agent)
@@ -37,7 +41,7 @@ class DevelopmentQueueTests(unittest.TestCase):
 
     def finish_implementation(self,sha="b"*40,agent="implementer"):
         run=self.claim(agent=agent); self.bind(run)
-        self.queue.complete(run['run_id'],run['token'],{"head_sha":sha,"checks":["unit"]})
+        self.complete(run['run_id'],run['token'],{"head_sha":sha,"checks":["unit"]})
         return run
 
     def test_upsert_is_idempotent_and_credentials_rejected(self):
@@ -74,6 +78,10 @@ class DevelopmentQueueTests(unittest.TestCase):
         self.ticket(dependencies=['owner/reel-studio#2'])
         with self.assertRaisesRegex(DevelopmentQueueError,'dependencies'):self.claim()
         self.ticket('owner/reel-studio#2',state='done')
+        self.ticket(state='research',dependencies=['owner/reel-studio#2'])
+        research=self.claim(stage='research',agent='dependency-research')
+        self.bind(research,'dependency-research-worker');self.complete(research['run_id'],research['token'],{})
+        self.ticket(dependencies=['owner/reel-studio#2'])
         self.assertEqual(self.claim()['state'],'dispatching')
         self.ticket('owner/reel-studio#3',scope='research')
         with self.assertRaisesRegex(DevelopmentQueueError,'Research-only'):self.claim(key='owner/reel-studio#3')
@@ -82,7 +90,7 @@ class DevelopmentQueueTests(unittest.TestCase):
         self.ticket();run=self.claim();self.now+=timedelta(hours=4)
         self.assertTrue(self.queue.status()['active_runs'][0]['lease_expired'])
         with self.assertRaises(DevelopmentQueueError):self.claim()
-        with self.assertRaisesRegex(DevelopmentQueueError,'bound running'):self.queue.complete(run['run_id'],run['token'],{'head_sha':'b'*40})
+        with self.assertRaisesRegex(DevelopmentQueueError,'bound running'):self.complete(run['run_id'],run['token'],{'head_sha':'b'*40})
         self.queue.mark_uncertain(run['run_id'],run['token'],'Task creation response was lost')
         with self.assertRaises(DevelopmentQueueError):self.queue.bind(run['run_id'],run['token'],'possible-worker')
         with self.assertRaises(DevelopmentQueueError):self.claim()
@@ -93,14 +101,14 @@ class DevelopmentQueueTests(unittest.TestCase):
         self.ticket();run=self.claim();self.bind(run)
         self.queue.reconcile(run['run_id'],run['token'],'retry','Verified worker stopped without output')
         replacement=self.claim();self.bind(replacement,'replacement')
-        with self.assertRaisesRegex(DevelopmentQueueError,'stale fencing'):self.queue.complete(run['run_id'],run['token'],{'head_sha':'b'*40})
+        with self.assertRaisesRegex(DevelopmentQueueError,'stale fencing'):self.complete(run['run_id'],run['token'],{'head_sha':'b'*40})
         with self.assertRaisesRegex(DevelopmentQueueError,'stale fencing'):self.queue.block(run['run_id'],run['token'],'late block')
 
     def test_current_revision_and_worker_identity_cannot_change_during_run(self):
         self.ticket();run=self.claim();self.bind(run)
         with self.assertRaisesRegex(DevelopmentQueueError,'Reconcile'):self.ticket(revision='c'*40)
         with self.assertRaisesRegex(DevelopmentQueueError,'another worker'):self.bind(run,'other-worker')
-        with self.assertRaisesRegex(DevelopmentQueueError,'Unknown run'):self.queue.complete(run['run_id'],'wrong',{'head_sha':'b'*40})
+        with self.assertRaisesRegex(DevelopmentQueueError,'Unknown run'):self.complete(run['run_id'],'wrong',{'head_sha':'b'*40})
 
     def test_review_is_independent_and_bound_to_implementation_sha(self):
         self.ticket();self.finish_implementation()
@@ -111,11 +119,11 @@ class DevelopmentQueueTests(unittest.TestCase):
         self.queue.mark_uncertain(review['run_id'],review['token'],'Dispatch needs reconciliation')
         with self.assertRaisesRegex(DevelopmentQueueError,'Reviewer thread'):self.queue.reconcile(review['run_id'],review['token'],'running','Verified worker',thread_id='worker-one')
         self.queue.reconcile(review['run_id'],review['token'],'running','Verified independent worker',thread_id='review-thread')
-        with self.assertRaisesRegex(DevelopmentQueueError,'claimed commit'):self.queue.complete(review['run_id'],review['token'],{'head_sha':'c'*40,'verdict':'approved'})
+        with self.assertRaisesRegex(DevelopmentQueueError,'claimed commit'):self.complete(review['run_id'],review['token'],{'head_sha':'c'*40,'verdict':'approved'})
         result={'head_sha':'b'*40,'verdict':'approved','findings':[]}
-        self.queue.complete(review['run_id'],review['token'],result)
+        self.complete(review['run_id'],review['token'],result)
         self.assertEqual(self.queue.get_ticket(self.payload['ticket_key'])['state'],'awaiting_merge')
-        self.queue.complete(review['run_id'],review['token'],result) # same result retry is safe
+        self.complete(review['run_id'],review['token'],result) # same result retry is safe
 
     def test_new_head_requires_an_actual_new_completed_implementation(self):
         self.ticket();self.finish_implementation()
@@ -127,7 +135,7 @@ class DevelopmentQueueTests(unittest.TestCase):
         for n,sha in enumerate(['b'*40,'c'*40,'d'*40]):
             self.finish_implementation(sha)
             review=self.claim(stage='review',agent=f'reviewer-{n}');self.bind(review,f'review-{n}')
-            self.queue.complete(review['run_id'],review['token'],{'head_sha':sha,'verdict':'changes_requested'})
+            self.complete(review['run_id'],review['token'],{'head_sha':sha,'verdict':'changes_requested'})
         self.assertEqual(self.queue.get_ticket(self.payload['ticket_key'])['state'],'blocked')
         with self.assertRaises(DevelopmentQueueError):self.claim()
         self.ticket(state='ready',revision='d'*40)
@@ -135,7 +143,7 @@ class DevelopmentQueueTests(unittest.TestCase):
 
     def test_research_does_not_self_authorize_implementation(self):
         self.ticket(state='inbox');run=self.claim(stage='research',agent='researcher');self.bind(run)
-        self.queue.complete(run['run_id'],run['token'],{'findings':['Add focused tests']})
+        self.complete(run['run_id'],run['token'],{'findings':['Add focused tests']})
         task=self.queue.get_ticket(self.payload['ticket_key'])
         self.assertEqual(task['state'],'researched');self.assertFalse(task['eligible'])
         with self.assertRaises(DevelopmentQueueError):self.claim()
@@ -144,7 +152,7 @@ class DevelopmentQueueTests(unittest.TestCase):
         self.ticket();run=self.claim();self.bind(run)
         self.queue.block(run['run_id'],run['token'],'Acceptance criteria require user input')
         self.assertEqual(self.queue.get_ticket(self.payload['ticket_key'])['state'],'blocked')
-        with self.assertRaises(DevelopmentQueueError):self.queue.complete(run['run_id'],run['token'],{'head_sha':'b'*40})
+        with self.assertRaises(DevelopmentQueueError):self.complete(run['run_id'],run['token'],{'head_sha':'b'*40})
 
     def test_production_database_is_refused_before_migration(self):
         path=self.root/'reel-library.sqlite3'

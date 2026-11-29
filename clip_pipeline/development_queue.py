@@ -19,6 +19,7 @@ DEFAULT_DB = "data/development/queue.sqlite3"
 STAGES = {"research", "implementation", "review"}
 ACTIVE = {"dispatching", "running", "uncertain"}
 STATES = {"inbox", "research", "researched", "ready", "doing", "code_review", "changes_requested", "awaiting_merge", "done", "blocked"}
+ROLE_POLICY_VERSION = 1
 SECRET_KEYS = {"password", "access_token", "refresh_token", "authorization", "cookie", "cookies", "client_secret", "app_secret", "private_key", "token", "api_key"}
 
 
@@ -52,6 +53,34 @@ def _safe_json(value):
     if len(result) > 128 * 1024:
         raise DevelopmentQueueError("Development metadata exceeds 128 KiB")
     return result
+
+
+def validate_intake_receipt(value):
+    """Validate provenance supplied by the actual intake agent, not GitHub authorship.
+
+    References are intentionally not dereferenced here: the coordinator verifies
+    the returned agent identity and referenced artifacts through its tools.
+    """
+    if not isinstance(value, dict):
+        raise DevelopmentQueueError("Require an intake-agent receipt")
+    _safe_json(value)
+    if value.get("version") != ROLE_POLICY_VERSION or type(value.get("version")) is not int:
+        raise DevelopmentQueueError("Unsupported intake receipt version")
+    if value.get("operation") not in {"created", "adopted"}:
+        raise DevelopmentQueueError("Intake operation must record created or adopted provenance")
+    return {"version": ROLE_POLICY_VERSION,
+            "agent_id": _text(value.get("agent_id"), "actual intake agent ID", 300),
+            "operation": value["operation"],
+            "evidence_ref": _text(value.get("evidence_ref"), "intake evidence reference", 2000),
+            "resources_ref": _text(value.get("resources_ref"), "intake resource handoff reference", 2000)}
+
+
+def scope_revision(title, scope, dependencies, metadata):
+    """Issue scope identity is independent of the resulting implementation SHA."""
+    semantic = {key: metadata.get(key) for key in
+                ("acceptance", "allowed_paths", "checks", "scope", "problem", "issue_scope_revision")}
+    return hashlib.sha256(_safe_json({"title": title, "scope": scope,
+        "dependencies": dependencies, "requirements": semantic}).encode()).hexdigest()
 
 
 class DevelopmentQueue:
@@ -132,11 +161,13 @@ class DevelopmentQueue:
         result["metadata"] = json.loads(result.pop("metadata_json"))
         return result
 
-    def _run(self, row):
+    def _run(self, row, db=None):
         result = dict(row)
         result.pop("token_hash", None)
         body = result.pop("result_json")
         result["result"] = json.loads(body) if body else None
+        if db is not None:
+            result["role_policy"] = self._run_policy(db, result["run_id"])
         result["lease_expired"] = result["state"] in ACTIVE and datetime.fromisoformat(result["lease_expires_at"]) < self._now()
         return result
 
@@ -165,6 +196,11 @@ class DevelopmentQueue:
         metadata = payload.get("metadata", {})
         if not isinstance(metadata, dict):
             raise DevelopmentQueueError("Require metadata object")
+        metadata = dict(metadata)
+        metadata["scope_revision"] = scope_revision(title, scope, dependencies, metadata)
+        receipt = validate_intake_receipt(metadata["intake_receipt"]) if metadata.get("intake_receipt") is not None else None
+        if metadata.get("execution") == "manual":
+            payload = {**payload, "eligible": False}
         deps_json, meta_json = _safe_json(dependencies), _safe_json(metadata)
         now = self._now().isoformat()
         values = (title, board, github, state, scope, int(payload.get("eligible", False)), revision, deps_json, meta_json)
@@ -173,7 +209,7 @@ class DevelopmentQueue:
             columns = ("title", "board_id", "github_url", "state", "scope", "eligible", "revision", "dependencies_json", "metadata_json")
             changed = old is None or tuple(old[c] for c in columns) != values
             active = db.execute("SELECT 1 FROM development_runs WHERE ticket_key=? AND state IN ('dispatching','running','uncertain')", (key,)).fetchone()
-            if old and active and (old["state"] != state or old["revision"] != revision or old["eligible"] != values[5] or old["scope"] != scope):
+            if old and active and (old["state"] != state or old["revision"] != revision or old["eligible"] != values[5] or old["scope"] != scope or json.loads(old["metadata_json"]).get("scope_revision") != metadata["scope_revision"]):
                 raise DevelopmentQueueError("Reconcile the active run before changing ticket execution state")
             if old is None:
                 db.execute("INSERT INTO development_tickets VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (key, *values, now, now))
@@ -181,26 +217,100 @@ class DevelopmentQueue:
                 db.execute("UPDATE development_tickets SET title=?,board_id=?,github_url=?,state=?,scope=?,eligible=?,revision=?,dependencies_json=?,metadata_json=?,updated_at=? WHERE ticket_key=?", (*values, now, key))
             if changed:
                 self._event(db, key, None, "ticket_upserted", {"state": state, "revision": revision})
+            if receipt is not None:
+                self._record_intake(db, key, receipt)
             result = self._ticket(db.execute("SELECT * FROM development_tickets WHERE ticket_key=?", (key,)).fetchone())
+            result["intake_receipt"] = self._intake(db, key)
             return {"created": old is None, "changed": changed, "ticket": result}
 
     def get_ticket(self, ticket_key):
         with self._db() as db:
             ticket = self._ticket(db.execute("SELECT * FROM development_tickets WHERE ticket_key=?", (ticket_key,)).fetchone())
             if ticket:
-                ticket["runs"] = [self._run(r) for r in db.execute("SELECT * FROM development_runs WHERE ticket_key=? ORDER BY created_at,run_id", (ticket_key,))]
+                ticket["intake_receipt"] = self._intake(db, ticket_key)
+                ticket["runs"] = [self._run(r, db) for r in db.execute("SELECT * FROM development_runs WHERE ticket_key=? ORDER BY created_at,rowid", (ticket_key,))]
             return ticket
 
     def list_tickets(self):
         with self._db() as db:
-            return [self._ticket(r) for r in db.execute("SELECT * FROM development_tickets ORDER BY created_at,ticket_key")]
+            return [{**self._ticket(r), "intake_receipt": self._intake(db, r["ticket_key"])}
+                    for r in db.execute("SELECT * FROM development_tickets ORDER BY created_at,ticket_key")]
 
     def status(self):
         with self._db() as db:
             return {"tickets": dict(db.execute("SELECT state,COUNT(*) FROM development_tickets GROUP BY state")),
                     "runs": dict(db.execute("SELECT state,COUNT(*) FROM development_runs GROUP BY state")),
-                    "active_runs": [self._run(r) for r in db.execute("SELECT * FROM development_runs WHERE state IN ('dispatching','running','uncertain') ORDER BY created_at")],
+                    "active_runs": [self._run(r, db) for r in db.execute("SELECT * FROM development_runs WHERE state IN ('dispatching','running','uncertain') ORDER BY created_at")],
                     "limits": {"active_workers": 2, "implementation_workers": 1, "implementation_reworks": 2}}
+
+    def _intake(self, db, key):
+        row = db.execute("SELECT data_json FROM development_events WHERE ticket_key=? AND event_type='intake_recorded' ORDER BY id LIMIT 1", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def _record_intake(self, db, key, receipt):
+        receipt = validate_intake_receipt(receipt)
+        old = self._intake(db, key)
+        if old and old != receipt:
+            raise DevelopmentQueueError("Recorded intake provenance cannot be overwritten; reconcile explicitly")
+        if not old:
+            self._event(db, key, None, "intake_recorded", receipt)
+        return {"changed": old is None, "receipt": receipt}
+
+    def record_intake(self, ticket_key, receipt):
+        """Adopt unknown legacy provenance without altering old runs or stages."""
+        with self._db(immediate=True) as db:
+            if not db.execute("SELECT 1 FROM development_tickets WHERE ticket_key=?", (ticket_key,)).fetchone():
+                raise DevelopmentQueueError("Register the ticket before its intake receipt")
+            return self._record_intake(db, ticket_key, receipt)
+
+    def _run_policy(self, db, run_id):
+        row = db.execute("SELECT data_json FROM development_events WHERE run_id=? AND event_type='dispatch_intent' ORDER BY id LIMIT 1", (run_id,)).fetchone()
+        data = json.loads(row[0]) if row else {}
+        return data.get("role_policy")
+
+    def _claim_policy(self, db, ticket, stage):
+        meta = json.loads(ticket["metadata_json"])
+        if meta.get("execution") == "manual":
+            raise DevelopmentQueueError("Manual tickets cannot enter automatic dispatch")
+        intake = self._intake(db, ticket["ticket_key"])
+        if not intake:
+            raise DevelopmentQueueError("Missing intake-agent receipt; delegate real ticket intake/adoption first")
+        current_scope = meta.get("scope_revision") or scope_revision(ticket["title"], ticket["scope"], json.loads(ticket["dependencies_json"]), meta)
+        policy = {"version": ROLE_POLICY_VERSION, "intake_agent_id": intake["agent_id"],
+                  "intake_receipt": intake, "scope_revision": current_scope, "research_run_id": None}
+        if stage == "implementation":
+            research = db.execute("SELECT * FROM development_runs WHERE ticket_key=? AND stage='research' AND state='completed' AND thread_id IS NOT NULL ORDER BY created_at DESC,rowid DESC", (ticket["ticket_key"],)).fetchall()
+            match = next((r for r in research if (self._run_policy(db, r["run_id"]) or {}).get("scope_revision") == current_scope), None)
+            if not match:
+                raise DevelopmentQueueError("Missing completed bound research for this scope; Ready alone is insufficient")
+            if match["thread_id"] == intake["agent_id"]:
+                raise DevelopmentQueueError("Research must be independent of the intake agent")
+            policy["research_run_id"] = match["run_id"]
+        if stage == "review":
+            implementation = db.execute("SELECT * FROM development_runs WHERE ticket_key=? AND stage='implementation' AND state='completed' ORDER BY created_at DESC,rowid DESC LIMIT 1", (ticket["ticket_key"],)).fetchone()
+            prior = self._run_policy(db, implementation["run_id"]) if implementation else None
+            if not prior or not prior.get("research_run_id"):
+                raise DevelopmentQueueError("Latest implementation lacks role-policy provenance; preserve legacy history and reconcile before new review")
+            if prior.get("scope_revision") != current_scope:
+                raise DevelopmentQueueError("Implementation scope changed; reconcile and research the new scope before review")
+            policy["research_run_id"] = (prior or {}).get("research_run_id")
+        return policy
+
+    def _validate_worker(self, db, row, thread):
+        policy = self._run_policy(db, row["run_id"])
+        if policy:
+            if thread == policy["intake_agent_id"]:
+                raise DevelopmentQueueError("Worker must differ from the actual ticket intake agent")
+            for prior in db.execute("SELECT stage,thread_id FROM development_runs WHERE ticket_key=? AND thread_id IS NOT NULL", (row["ticket_key"],)):
+                if prior["stage"] != row["stage"] and prior["thread_id"] == thread:
+                    if row["stage"] == "review" and prior["stage"] == "implementation":
+                        raise DevelopmentQueueError("Reviewer thread must differ from the implementation thread")
+                    raise DevelopmentQueueError("Distinct roles require different actual worker threads")
+        elif row["stage"] == "review":
+            # An old active/uncertain dispatch retains its recorded recovery rules.
+            implementation = db.execute("SELECT thread_id FROM development_runs WHERE ticket_key=? AND stage='implementation' AND state='completed' ORDER BY created_at DESC,rowid DESC LIMIT 1", (row["ticket_key"],)).fetchone()
+            if implementation and implementation["thread_id"] == thread:
+                raise DevelopmentQueueError("Reviewer thread must differ from the implementation thread")
 
     def claim(self, ticket_key, stage, agent_id, input_revision=None, lease_seconds=3600):
         if stage not in STAGES:
@@ -235,7 +345,10 @@ class DevelopmentQueue:
                 raise DevelopmentQueueError("Implementation rework limit reached")
             completed = db.execute("SELECT 1 FROM development_runs WHERE ticket_key=? AND stage=? AND input_revision=? AND state='completed'", (ticket_key, stage, revision)).fetchone()
             if completed:
-                raise DevelopmentQueueError("This stage and revision already completed")
+                same_scope = db.execute("SELECT run_id FROM development_runs WHERE ticket_key=? AND stage='research' AND state='completed'", (ticket_key,)).fetchall() if stage == "research" else []
+                current_scope = json.loads(ticket["metadata_json"]).get("scope_revision")
+                if stage != "research" or any((self._run_policy(db, r["run_id"]) or {}).get("scope_revision") == current_scope for r in same_scope):
+                    raise DevelopmentQueueError("This stage and revision already completed")
             if stage == "review":
                 implemented = db.execute("SELECT * FROM development_runs WHERE ticket_key=? AND stage='implementation' AND state='completed' ORDER BY created_at DESC,rowid DESC LIMIT 1", (ticket_key,)).fetchone()
                 result = json.loads(implemented["result_json"]) if implemented else {}
@@ -243,13 +356,14 @@ class DevelopmentQueue:
                     raise DevelopmentQueueError("Review must match the latest completed implementation SHA")
                 if implemented["agent_id"] == agent_id:
                     raise DevelopmentQueueError("Review must use a different agent from the implementer")
+            policy = self._claim_policy(db, ticket, stage)
             token = secrets.token_urlsafe(32)
             identifier = uuid.uuid4().hex
             state = {"research": "research", "implementation": "doing", "review": "code_review"}[stage]
             db.execute("INSERT INTO development_runs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (identifier, ticket_key, hashlib.sha256(token.encode()).hexdigest(), stage, agent_id, revision, count + 1, "dispatching", None, None, now.isoformat(), now.isoformat(), (now + timedelta(seconds=lease_seconds)).isoformat(), None, None))
             db.execute("UPDATE development_tickets SET state=?,updated_at=? WHERE ticket_key=?", (state, now.isoformat(), ticket_key))
-            self._event(db, ticket_key, identifier, "dispatch_intent", {"stage": stage, "agent_id": agent_id, "input_revision": revision})
-            result = self._run(db.execute("SELECT * FROM development_runs WHERE run_id=?", (identifier,)).fetchone())
+            self._event(db, ticket_key, identifier, "dispatch_intent", {"stage": stage, "agent_id": agent_id, "input_revision": revision, "role_policy": policy})
+            result = self._run(db.execute("SELECT * FROM development_runs WHERE run_id=?", (identifier,)).fetchone(), db)
             result["token"] = token
             return result
 
@@ -268,13 +382,10 @@ class DevelopmentQueue:
                 raise DevelopmentQueueError("Run cannot bind until its dispatch is reconciled")
             if row["thread_id"] and (row["thread_id"] != thread or row["host_id"] != host):
                 raise DevelopmentQueueError("Run already belongs to another worker thread")
-            if row["stage"] == "review":
-                implementation = db.execute("SELECT thread_id FROM development_runs WHERE ticket_key=? AND stage='implementation' AND state='completed' ORDER BY created_at DESC,rowid DESC LIMIT 1", (row["ticket_key"],)).fetchone()
-                if implementation and implementation["thread_id"] == thread:
-                    raise DevelopmentQueueError("Reviewer thread must differ from the implementation thread")
+            self._validate_worker(db, row, thread)
             db.execute("UPDATE development_runs SET state='running',thread_id=?,host_id=?,updated_at=? WHERE run_id=?", (thread, host, self._now().isoformat(), run_id))
             self._event(db, row["ticket_key"], run_id, "worker_bound", {"thread_id": thread, "host_id": host})
-            return self._run(db.execute("SELECT * FROM development_runs WHERE run_id=?", (run_id,)).fetchone())
+            return self._run(db.execute("SELECT * FROM development_runs WHERE run_id=?", (run_id,)).fetchone(), db)
 
     def complete(self, run_id, token, result):
         if not isinstance(result, dict):
@@ -283,12 +394,29 @@ class DevelopmentQueue:
         with self._db(immediate=True) as db:
             row = self._owned(db, run_id, token)
             if row["state"] == "completed" and row["result_json"] == body:
-                return self._run(row)
+                return self._run(row, db)
             if row["state"] != "running":
                 raise DevelopmentQueueError("Only a bound running worker can complete")
             ticket = db.execute("SELECT * FROM development_tickets WHERE ticket_key=?", (row["ticket_key"],)).fetchone()
             if ticket["revision"] != row["input_revision"]:
                 raise DevelopmentQueueError("Result refers to a stale ticket revision")
+            policy = self._run_policy(db, run_id)
+            if policy:
+                self._validate_worker(db, row, row["thread_id"])
+                usage = result.get("resource_usage")
+                if not isinstance(usage, dict) or not usage.get("used"):
+                    raise DevelopmentQueueError("Require the worker's actual resource-usage receipt")
+                for field in ("used", "unavailable", "limitations"):
+                    values = usage.get(field)
+                    if not isinstance(values, list) or len(values) > 100:
+                        raise DevelopmentQueueError("Resource usage requires used/unavailable/limitations lists")
+                    for value in values:
+                        _text(value, "resource usage reference", 2000)
+                if row["stage"] == "research":
+                    _text(result.get("artifact"), "research artifact reference", 2000)
+                meta = json.loads(ticket["metadata_json"])
+                if meta.get("scope_revision") != policy["scope_revision"]:
+                    raise DevelopmentQueueError("Worker scope changed; reconcile before accepting its result")
             revision = ticket["revision"]
             if row["stage"] == "implementation":
                 revision = _text(result.get("head_sha"), "implementation head SHA", 64)
@@ -309,7 +437,7 @@ class DevelopmentQueue:
             db.execute("UPDATE development_runs SET state='completed',result_json=?,updated_at=? WHERE run_id=?", (body, now, run_id))
             db.execute("UPDATE development_tickets SET state=?,revision=?,eligible=?,updated_at=? WHERE ticket_key=?", (state, revision, 0 if row["stage"] == "research" or state == "blocked" else ticket["eligible"], now, row["ticket_key"]))
             self._event(db, row["ticket_key"], run_id, "completed", {"state": state, "revision": revision})
-            return self._run(db.execute("SELECT * FROM development_runs WHERE run_id=?", (run_id,)).fetchone())
+            return self._run(db.execute("SELECT * FROM development_runs WHERE run_id=?", (run_id,)).fetchone(), db)
 
     def mark_uncertain(self, run_id, token, reason):
         return self._hold(run_id, token, reason, "uncertain")
@@ -328,7 +456,7 @@ class DevelopmentQueue:
             if state == "blocked":
                 db.execute("UPDATE development_tickets SET state='blocked',eligible=0,updated_at=? WHERE ticket_key=?", (now, row["ticket_key"]))
             self._event(db, row["ticket_key"], run_id, state, {"reason": reason})
-            return self._run(db.execute("SELECT * FROM development_runs WHERE run_id=?", (run_id,)).fetchone())
+            return self._run(db.execute("SELECT * FROM development_runs WHERE run_id=?", (run_id,)).fetchone(), db)
 
     def reconcile(self, run_id, token, decision, reason, thread_id=None, host_id="local"):
         """Explicit coordinator reconciliation after checking real worker state.
@@ -349,16 +477,15 @@ class DevelopmentQueue:
                 host = _text(host_id, "host ID", 300)
                 if row["thread_id"] and thread != row["thread_id"]:
                     raise DevelopmentQueueError("Cannot replace a known worker with another thread")
-                if row["stage"] == "review":
-                    implementation = db.execute("SELECT thread_id FROM development_runs WHERE ticket_key=? AND stage='implementation' AND state='completed' ORDER BY created_at DESC,rowid DESC LIMIT 1", (row["ticket_key"],)).fetchone()
-                    if implementation and implementation["thread_id"] == thread:
-                        raise DevelopmentQueueError("Reviewer thread must differ from the implementation thread")
+                self._validate_worker(db, row, thread)
                 db.execute("UPDATE development_runs SET state='running',thread_id=?,host_id=?,reason=?,lease_expires_at=?,updated_at=? WHERE run_id=?", (thread, host, reason, (now + timedelta(hours=1)).isoformat(), now.isoformat(), run_id))
             else:
                 old_state = "failed" if decision == "retry" else "blocked"
                 target = {"research": "research", "implementation": "ready", "review": "code_review"}[row["stage"]] if decision == "retry" else "blocked"
                 # Rotate the capability so late completions from the old worker fail.
                 db.execute("UPDATE development_runs SET state=?,token_hash=?,reason=?,updated_at=? WHERE run_id=?", (old_state, hashlib.sha256(secrets.token_bytes(32)).hexdigest(), reason, now.isoformat(), run_id))
-                db.execute("UPDATE development_tickets SET state=?,eligible=?,updated_at=? WHERE ticket_key=?", (target, int(decision == "retry"), now.isoformat(), row["ticket_key"]))
+                ticket_meta = json.loads(db.execute("SELECT metadata_json FROM development_tickets WHERE ticket_key=?", (row["ticket_key"],)).fetchone()[0])
+                eligible = decision == "retry" and ticket_meta.get("execution") != "manual"
+                db.execute("UPDATE development_tickets SET state=?,eligible=?,updated_at=? WHERE ticket_key=?", (target, int(eligible), now.isoformat(), row["ticket_key"]))
             self._event(db, row["ticket_key"], run_id, "reconciled", {"decision": decision, "reason": reason})
-            return self._run(db.execute("SELECT * FROM development_runs WHERE run_id=?", (run_id,)).fetchone())
+            return self._run(db.execute("SELECT * FROM development_runs WHERE run_id=?", (run_id,)).fetchone(), db)

@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .instagram_secrets import MacKeychain
+from .development_queue import validate_intake_receipt
 
 STAGES = ('inbox', 'research', 'researched', 'ready', 'doing', 'code_review',
           'changes_requested', 'awaiting_merge', 'done', 'blocked')
@@ -174,7 +175,7 @@ def contract_from_body(body):
 
 
 def render_issue(ticket):
-    contract = {k: ticket.get(k) for k in ('key', 'area', 'kind', 'priority', 'acceptance', 'allowed_paths', 'checks', 'dependencies', 'scope', 'risk')}
+    contract = {k: ticket.get(k) for k in ('key', 'area', 'kind', 'priority', 'acceptance', 'allowed_paths', 'checks', 'dependencies', 'scope', 'risk', 'execution', 'intake_receipt')}
     parts = [ticket['problem'], '## Acceptance criteria', *['- [ ] ' + x for x in ticket['acceptance']],
              '## Scope', ticket['scope'], 'Allowed paths: ' + ', '.join(ticket['allowed_paths']),
              '## Validation', *['- `' + x + '`' for x in ticket['checks']],
@@ -187,7 +188,7 @@ def render_issue(ticket):
 def ensure_labels(config, tickets):
     repo = config['repository']
     existing = {x['name'] for x in gh(['label', 'list', '--repo', repo, '--limit', '1000', '--json', 'name'])}
-    names = {'agent:eligible', 'agent:research'} | {'stage:' + x for x in STAGES}
+    names = {'agent:eligible', 'agent:research', 'execution:manual'} | {'stage:' + x for x in STAGES}
     names |= {'area:' + x['area'] for x in tickets} | {'kind:' + x['kind'] for x in tickets}
     names |= {'priority:' + str(x['priority']) for x in tickets}
     for name in sorted(names - existing):
@@ -208,10 +209,14 @@ def seed(config, tickets):
         found = next((x for x in saved if marker in (x['body'] or '')), None)
         if found:
             continue  # Existing management decisions always win over an old seed.
+        validate_intake_receipt(ticket.get('intake_receipt'))
+        manual = ticket.get('execution') == 'manual'
         labels = ['stage:' + ticket['state'], 'area:' + ticket['area'], 'kind:' + ticket['kind'], 'priority:' + str(ticket['priority'])]
-        if ticket.get('agent_eligible'):
+        if manual:
+            labels.append('execution:manual')
+        if ticket.get('agent_eligible') and not manual:
             labels.append('agent:eligible')
-        if ticket['state'] == 'research':
+        if ticket['state'] == 'research' and not manual:
             labels.append('agent:research')
         item = gh_api('POST', f'repos/{config["repository"]}/issues', {'title': ticket['title'], 'body': render_issue(ticket), 'labels': labels})
         saved.append({'body': render_issue(ticket)})
@@ -290,12 +295,18 @@ def sync(config, queue=None):
         implementation = _latest_implementation(previous) if previous else None
         if previous and (implementation or stage in ('doing', 'code_review', 'changes_requested', 'awaiting_merge')):
             revision = previous['revision']
+        scope_body = re.sub(r'<!-- reel-studio-contract:.*?-->', '', issue['body'] or '', flags=re.S)
+        scope_fields = {k: contract.get(k) for k in ('acceptance','allowed_paths','checks','scope','dependencies','risk')}
+        contract['issue_scope_revision'] = hashlib.sha256(json.dumps({'title':issue['title'],'body':scope_body,'contract':scope_fields},sort_keys=True).encode()).hexdigest()
+        manual = 'execution:manual' in labels or contract.get('execution') == 'manual'
+        if manual:
+            contract['execution'] = 'manual'
         contract['issue_body_sha256'] = hashlib.sha256((issue['body'] or '').encode()).hexdigest()
         contract['priority'] = int(contract.get('priority') or 1)
         dependencies = [external_keys.get(d, d) for d in contract.get('dependencies') or []]
         record = {'ticket_key': key, 'github_url': issue['url'], 'board_id': str(task['id']),
                   'title': issue['title'], 'state': stage, 'scope': 'code',
-                  'eligible': bool(contract.get('key')) and ('agent:eligible' in labels or (stage in ('inbox','research') and 'agent:research' in labels)),
+                  'eligible': not manual and bool(contract.get('key')) and ('agent:eligible' in labels or (stage in ('inbox','research') and 'agent:research' in labels)),
                   'revision': revision, 'dependencies': dependencies, 'metadata': contract}
         warnings = []
         active = previous and any(r['state'] in ('dispatching','running','uncertain') for r in previous['runs'])
@@ -322,6 +333,9 @@ def sync(config, queue=None):
             elif record.get('metadata', {}).get('stale_review'):
                 # A hold is a managed decision, not automatically cleared by later polling.
                 warnings.append('The saved stale-review hold requires explicit reconciliation.')
+        if manual:
+            record['eligible'] = False
+            record['metadata'] = {**record['metadata'], 'execution': 'manual'}
         if queue and not active:
             queue.upsert_ticket(record)
         if warnings:
