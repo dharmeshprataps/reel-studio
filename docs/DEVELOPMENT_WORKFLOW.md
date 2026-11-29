@@ -23,6 +23,14 @@ GitHub is the scope and stage authority. Change a ticket's single `stage:*` labe
 
 Each ticket has a stable key, area, kind, priority, problem, acceptance criteria, allowed paths, checks, dependencies, scope and risk. Operational work is explicitly identified. The initial backlog contains one low-risk documentation ticket in `ready`, with the other items in `research`; they are future work and not completed features.
 
+The user expanded intake coverage on **29 November 2026**: **"always create a ticket for all these tasks from now on"**. Every substantive requested task starts by finding/reusing its scoped GitHub issue or creating one before work begins. This includes clips and revisions, investigations, operations, research, code and documentation. Keep its actual issue link with the work record, resulting artifacts and handoff. Ordinary questions and status answers do not need tickets merely to increase the count.
+
+Deduplicate using a stable task key plus the requested outcome and scope. Reuse an issue for continued work on that same outcome; link a separate issue when a new moment, investigation or follow-up is distinct. The two-per-day limit applies only to unsolicited candidate discovery by the recurring coordinator. It does not limit explicit user requests or replace their intake. If GitHub intake is unavailable, record the blocker and do not claim that a ticket exists.
+
+Coverage and execution are separate. Content and operational tickets are manually owned (`execution:manual`) and do not gain `agent:eligible` or `agent:research` as a side effect of creation or synchronization. The engineering coordinator skips manual tickets. A Ready stage alone does not grant automatic execution, and an issue never extends the user's authorization to live data, media approvals, publishing, services, credentials or schedules. Existing authorization for a requested local edit remains the edit's authority; the ticket records it.
+
+[Reel production #14](https://github.com/dharmeshprataps/reel-studio/issues/14) (`REEL-bzF_YlBablU-001`) and [download investigation #15](https://github.com/dharmeshprataps/reel-studio/issues/15) (`RS-YOUTUBE-VIDSSAVE-DIAGNOSIS`) are verified manually owned examples. [Policy issue #16](https://github.com/dharmeshprataps/reel-studio/issues/16) and accepted [DEC-0002](decisions/0002-ticket-first-intake.md) preserve this change to intake; they do not claim a new automated execution capability.
+
 | Stage | Meaning and exit evidence |
 | --- | --- |
 | `inbox` | Captured request or discovered problem; check for duplicates and identify an owner |
