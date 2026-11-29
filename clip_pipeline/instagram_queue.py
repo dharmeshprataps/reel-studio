@@ -474,7 +474,7 @@ class InstagramStore:
         return {"reel_id": reel_id, "approved": False}
 
     def _ranked(self, db, account_id, *, raw_editorial=False):
-        from .queue_policy import enabled as automatic_enabled, ranked_with_plan, approval_account_matches
+        from .queue_policy import enabled as automatic_enabled, ranked_with_plan, approval_account_matches, holds as policy_holds
         automatic = automatic_enabled(db, account_id)
         settings = self._settings(db)
         rows = db.execute("""SELECT r.*,v.youtube_id,v.title source_title,x.id version_id,x.sha256,
@@ -532,6 +532,7 @@ class InstagramStore:
                 blockers.append("Current render needs approval")
             if rights_status not in CONFIRMED_RIGHTS:
                 blockers.append("Source reuse permission is " + str(rights_status))
+            blockers.extend("Explicit quality hold: " + h["reason"] for h in policy_holds(db,item["id"]))
             if not approval_account_matches(db, item["id"], account_id):
                 blockers.append("Automatic approval belongs to another account")
             if item["id"] in used:
@@ -753,7 +754,7 @@ class InstagramStore:
         """
         if type(grace_seconds) is not int or not 0 <= grace_seconds <= 3600:
             raise LibraryError("Grace window must be zero–3600 seconds")
-        from .queue_policy import approval_account_matches
+        from .queue_policy import approval_account_matches, holds as policy_holds
         current = _clock(now)
         selected = None
         with self._db(immediate=True) as db:
@@ -782,6 +783,8 @@ class InstagramStore:
                     reason = "Render changed after scheduling; approve and plan the new version explicitly"
                 elif not approval or approval["version_id"] != row["version_id"] or approval["sha256"] != row["sha256"]:
                     reason = "Current render needs approval"
+                elif policy_holds(db,row["reel_id"]):
+                    reason = "Explicit quality hold requires authorized resolution"
                 elif not approval_account_matches(db, row["reel_id"], account_id):
                     reason = "Automatic approval belongs to another account"
                 elif right_status not in CONFIRMED_RIGHTS:

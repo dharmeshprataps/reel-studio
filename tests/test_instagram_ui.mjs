@@ -166,3 +166,11 @@ test('automatic stock panel separates cover, policy points, frozen jobs and actu
   assert.match(html,/Numeric word &lt;uncertain&gt;/);
   assert.match(html,/\/api\/instagram\/automatic\/history/);
 });
+
+test('automatic stock read failure reports unknown state without claiming disabled or zero stock', () => {
+  const html=instagramViewHTML(status({automatic_stock:{available:false,error:'Failed <private> read'}}));
+  assert.match(html,/Automatic stock status unavailable/);
+  assert.match(html,/Failed &lt;private&gt; read/);
+  assert.match(html,/activation and ready cover are unknown/);
+  assert.doesNotMatch(html,/Disabled · Ready cover 0\/10/);
+});

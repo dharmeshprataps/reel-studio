@@ -76,7 +76,17 @@ def enabled(db, account_id):
 
 def holds(db, reel_id=None):
     if not exists(db, "automatic_hold_events"):
-        return []
+        # Read-only pre-activation view mirrors initialization without migrations.
+        result=[]
+        if exists(db,"reel_review_events"):
+            for row in db.execute("SELECT e.* FROM reel_review_events e WHERE e.id=(SELECT MAX(id) FROM reel_review_events WHERE reel_id=e.reel_id) AND e.decision IN ('reviewed','blocked','archived') AND trim(e.note)!=''"):
+                if reel_id is None or row["reel_id"]==reel_id:
+                    result.append({"id":f"legacy-review:{row['id']}","reel_id":row["reel_id"],"version_id":row["version_id"],"action":"hold","actor":row["actor"],"reason":"Pre-policy review hold: "+row["note"],"evidence_json":_json({"review_event_id":row["id"],"category":"explicit_review"}),"created_at":row["reviewed_at"],"persisted":False})
+        if exists(db,"review_priority_entries"):
+            for row in db.execute("SELECT * FROM review_priority_entries WHERE plan_id=1 AND section='held'"):
+                if reel_id is None or row["reel_id"]==reel_id:
+                    result.append({"id":f"baseline:1:{row['reel_id']}","reel_id":row["reel_id"],"version_id":row["version_id"],"action":"hold","actor":"baseline-plan","reason":"Immutable baseline plan 1 repair hold: "+row["entry_json"],"evidence_json":_json({"baseline_plan_id":1}),"created_at":None,"persisted":False})
+        return result
     sql = """SELECT h.* FROM automatic_hold_events h WHERE action='hold'
              AND NOT EXISTS(SELECT 1 FROM automatic_hold_events r WHERE r.resolves_id=h.id AND r.action='resolve')"""
     args = ()
@@ -316,9 +326,11 @@ def build_plan(db, store, account_id, model):
                         "reason": "Immutable plan 1 eligible order, then editorial-only score; one bounded fixed-age source effect",
                         "exploration": False, "baseline_provenance": baseline_provenance(db,row)})
     entries.sort(key=lambda r: (-r["score"], previous_positions.get(r["reel_id"], r["editorial_position"]), r["reel_id"]))
+    selected_jobs=[r[0] for r in db.execute("SELECT id FROM instagram_jobs WHERE account_id=? AND status!='cancelled' AND json_extract(metadata_json,'$.queue_policy.policy_version')=? ORDER BY id",(str(account_id),QUALITY_VERSION))]
+    exploration_offset=len(selected_jobs)%5
     result = []
     while entries:
-        if (len(result) + 1) % 5 == 0:
+        if (exploration_offset + len(result) + 1) % 5 == 0:
             options = [r for r in entries if r["source_count"] < 3]
             chosen = min(options, key=lambda r: (r["editorial_position"], r["reel_id"])) if options else entries[0]
             if options:
@@ -328,7 +340,8 @@ def build_plan(db, store, account_id, model):
         entries = [r for r in entries if r["reel_id"] != chosen["reel_id"]]
         result.append(chosen)
     return {"policy_version": QUALITY_VERSION, "model_version": MODEL_VERSION, "parameters": PARAMETERS,
-            "baseline_plan_id": 1, "entries": result, "excluded": sorted(excluded, key=lambda r: r["reel_id"]),
+            "baseline_plan_id": 1, "exploration_progress": {"selected_policy_job_ids":selected_jobs,"offset":exploration_offset},
+            "entries": result, "excluded": sorted(excluded, key=lambda r: r["reel_id"]),
             "model_digest": digest(model_identity(model)), "limits": PARAMETERS["limitations"]}
 
 
@@ -342,7 +355,7 @@ def ranked_with_plan(db, account_id, rows):
         pending = holds(db, row["id"])
         if pending:
             row["eligible"] = False
-            row["blockers"].extend(h["reason"] for h in pending)
+            row["blockers"].extend("Explicit quality hold: " + h["reason"] for h in pending if "Explicit quality hold: " + h["reason"] not in row["blockers"])
         if row["eligible"]:
             raw_recipe = db.execute("SELECT recipe_json FROM versions WHERE id=?", (row["version_id"],)).fetchone()[0]
             reason = valid_render(db, {**row, "recipe_json": raw_recipe})

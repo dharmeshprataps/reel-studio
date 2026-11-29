@@ -206,9 +206,11 @@ class AutomaticReviewTests(unittest.TestCase):
         with self.auto.db() as db:
             pending = holds(db, reel["reel_id"])
         self.assertEqual(len(pending), 1)
-        run, prep = self.prepared(reel)
-        self.assertIn("preparation_hold", prep)
-        self.assertNotIn("evidence_template", prep)
+        run=self.auto.begin("morning",self.roles,now=self.now)
+        result=self.auto.prepare(run["id"],"/root",self.root/"known-held",reel_ids=[reel["reel_id"]],now=self.now)
+        self.assertEqual(result["preparations"],[])
+        self.assertEqual(result["held_candidates"][0]["reel_id"],reel["reel_id"])
+        self.assertNotIn("evidence_template",result["held_candidates"][0])
 
     def test_failed_uncertain_or_other_account_jobs_veto_new_approval(self):
         for i, status in enumerate(("failed", "uncertain", "published", "scheduled"), 1):
@@ -478,3 +480,20 @@ class AutomaticReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(LibraryError,"actual current render or verified cached parent"):
             self.auto.resolve_hold(held["hold_id"],receipt=artifact(path),now=self.now)
         with self.auto.db() as db: self.assertEqual(len(holds(db,reel["reel_id"])),1)
+
+    def test_preinitialization_readonly_holds_are_truthful_and_outside_selection(self):
+        path=self.root/"pre-policy.sqlite3"
+        cold_ig=InstagramStore(path); cold_ig.upsert_account("123456","indianrightwing_geopolitics")
+        reel=self.reel(1)
+        # Import the actual fixture media/recipe into a separate pre-policy catalogue.
+        with self.auto.db() as db: recipe_path=db.execute("SELECT recipe_path FROM versions WHERE id=?",(reel["version_id"],)).fetchone()[0]
+        cold_reel=cold_ig.library.import_recipe(recipe_path)
+        cold_ig.review_reel(cold_reel["reel_id"],"reviewed",note="Explicit numeric word and zero-margin tail remain held",now=self.now)
+        cold=AutomaticReviewStore(path)
+        with sqlite3.connect(path) as db: before=list(db.iterdump())
+        status=cold.status(self.now); preview=cold.preview(now=self.now)
+        self.assertEqual(len(status["holds"]),1)
+        self.assertFalse(status["holds"][0]["persisted"])
+        self.assertEqual(preview["candidates"],[])
+        self.assertEqual(preview["held_candidates"][0]["holds"][0]["reason"],status["holds"][0]["reason"])
+        with sqlite3.connect(path) as db: self.assertEqual(before,list(db.iterdump()))

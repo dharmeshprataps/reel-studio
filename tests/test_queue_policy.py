@@ -251,3 +251,35 @@ class QueuePolicyTests(unittest.TestCase):
             # A verified guarded header-only import supplies an actual revision event.
             db.execute("INSERT INTO automatic_revision_events(reel_id,previous_version_id,version_id,actor,state_digest,payload_json,created_at) VALUES(?,?,?,?,?,?,?)",(item["id"],item["version_id"],new,"/root/inspector","fixture","{}",self.now.isoformat()))
             self.assertEqual(baseline_provenance(db,changed)["status"],"verified_typography_revision")
+
+    def test_five_sequential_jit_slots_really_select_undercovered_source_by_fifth(self):
+        self.published([(0,[(36,"available",10,"meta_timestamp")]) for _ in range(10)])
+        rows=[self.reel(i,approved=True,source="jgQH_kplVsc" if i<109 else "cInmJFv1aG0") for i in range(100,110)]
+        self.auto.rank("daily",dry_run=False,now=self.now)
+        selected=[]
+        for step in range(5):
+            planned=self.ig.plan(days=2,now=self.now+timedelta(hours=step*3))
+            self.assertEqual(planned["created"],1)
+            selected.append(planned["jobs"][0])
+        self.assertEqual(selected[4]["reel_id"],rows[-1]["reel_id"])
+        self.assertTrue(selected[4]["metadata"]["queue_policy"]["entry"]["exploration"])
+        for job in selected: self.assertEqual(self.ig.get_job(job["id"]),job)
+
+    def test_explicit_hold_vetoes_legacy_ranking_claim_and_upload_phase_publish(self):
+        from tests.test_instagram_service import FakeMeta
+        self.reel(1,approved=True)
+        self.ig.save_settings(enabled=True)
+        job=self.ig.plan(now=self.now)["jobs"][0]
+        held=self.auto.record_hold(job["reel_id"],category="linguistic",reason="Actual newly observed word ambiguity remains unresolved.",actor="/root/inspector",evidence=self.roles["resource_manifest"],now=self.now)
+        self.auto.set_enabled(False,now=self.now)
+        self.assertEqual(self.ig.plan(now=self.now)["created"],0)
+        self.assertFalse(self.ig.ranked_reels()[0]["eligible"])
+        self.assertIsNone(self.ig.claim_due(now=self.now+timedelta(hours=1)))
+        self.assertEqual(self.ig.get_job(job["id"])["status"],"skipped")
+        # Simulate a hold arriving after an existing job's upload completed.
+        self.ig.update_job(job["id"],status="processing",container_id="123",metadata={"processing_started_at":self.now.isoformat()})
+        service=InstagramService(self.path,secrets=FakeSecrets(),clock=lambda:self.now)
+        client=FakeMeta()
+        service._advance(self.ig.get_job(job["id"]),client,"fake-token",self.now)
+        self.assertNotIn("publish",[c[0] for c in client.calls])
+        self.assertIn("quality hold",self.ig.get_job(job["id"])["error"])

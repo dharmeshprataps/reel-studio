@@ -266,7 +266,7 @@ class InstagramService:
             result["refresh_error"] = getattr(self, "ranking_error", None) or getattr(self.store, "policy_plan_error", None)
             return result
         except (LibraryError, ValueError, sqlite3.Error):
-            return {"enabled": False, "error": "Automatic stock status unavailable"}
+            return {"available": False, "error": "Automatic stock status unavailable"}
 
     def _account_profile_status(self):
         """Read only cached account observations; status never contacts Meta."""
@@ -506,11 +506,14 @@ class InstagramService:
             rights = db.execute("SELECT status FROM instagram_source_rights WHERE video_id=?", (row["video_id"],)).fetchone() if row else None
             version = db.execute("SELECT recipe_json FROM versions WHERE id=?", (job["version_id"],)).fetchone()
             approval = db.execute("SELECT version_id,sha256 FROM instagram_version_approvals WHERE reel_id=?", (job["reel_id"],)).fetchone()
-            from .queue_policy import approval_account_matches
+            from .queue_policy import approval_account_matches, holds as policy_holds
+            unresolved_hold = bool(policy_holds(db,job["reel_id"]))
             origin_matches = approval_account_matches(db, job["reel_id"], job["account_id"])
             recipe_rights = json.loads(version[0]).get("rights", {}) if version else {}
             right_status = rights[0] if rights else recipe_rights.get("status", "unverified") if isinstance(recipe_rights, dict) else "unverified"
         from .instagram_queue import CONFIRMED_RIGHTS
+        if unresolved_hold:
+            raise LibraryError("Explicit quality hold requires authorized resolution; publication was stopped")
         if (not origin_matches or not row or row["status"] != "approved" or row["version_id"] != job["version_id"]
                 or not approval or approval["version_id"] != job["version_id"] or approval["sha256"] != job["sha256"]
                 or right_status not in CONFIRMED_RIGHTS):
@@ -532,6 +535,7 @@ class InstagramService:
                     error="Publication may already have succeeded. Reconcile this container; it will not be posted again automatically.")
                 return
             if job["status"] == "claimed":
+                self._verify_publication_snapshot(job)
                 path = Path(job["local_video_path"])
                 if path.suffix.lower() != ".mp4" or not path.is_file() or not 0 < path.stat().st_size <= 300 * 1024 * 1024:
                     raise LibraryError("Scheduled MP4 is missing, empty, or above Meta's 300 MB limit")

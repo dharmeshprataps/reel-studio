@@ -221,7 +221,7 @@ class AutomaticReviewStore(QueuePolicyStore):
             ranked = self._store()._ranked(db, account, raw_editorial=True)
             order = {r["id"]: i for i, r in enumerate(baseline(db, ranked))}
             rows = sorted(current_rows(db), key=lambda r: order.get(r["id"], r["id"]))
-            candidates, excluded = [], []
+            candidates, excluded, held_candidates = [], [], []
             for row in rows:
                 if reel_ids and row["id"] not in reel_ids:
                     continue
@@ -232,15 +232,19 @@ class AutomaticReviewStore(QueuePolicyStore):
                 recipe = json.loads(row["recipe_json"])
                 try:
                     state = state_for(db, row)
-                    candidates.append({"reel_id": row["id"], "version_id": row["version_id"], "render_sha256": row["sha256"],
+                    work_item = {"reel_id": row["id"], "version_id": row["version_id"], "render_sha256": row["sha256"],
                         "question": row["question"], "prepared_state": state, "state_token": digest(state),
                         "render": artifact(row["local_video_path"]), "recipe": artifact(row["recipe_path"]),
                         "captions": artifact(row["captions_path"]), "source_context": recipe.get("transcript", recipe.get("source_transcript")),
                         "needs_dominant_revision": recipe.get("question_layout", "legacy-single-v1") != "dominant-v1",
-                        "holds": holds(db, row["id"]), "known_concerns": known_concerns(recipe), "inspection_performed": False})
+                        "holds": holds(db, row["id"]), "known_concerns": known_concerns(recipe), "inspection_performed": False}
+                    if work_item["holds"]:
+                        held_candidates.append(work_item)
+                    else:
+                        candidates.append(work_item)
                 except LibraryError as exc:
                     excluded.append({"reel_id": row["id"], "reason": str(exc)})
-            return {"dry_run": True, "inspection_performed": False, "candidates": candidates[:10], "excluded": excluded,
+            return {"dry_run": True, "inspection_performed": False, "candidates": candidates[:10], "held_candidates": held_candidates, "excluded": excluded,
                     "ready_cover": ready_cover(db, account, now), "policy": PARAMETERS}
 
     def _candidate_reason(self, db, row, account):
@@ -301,7 +305,7 @@ class AutomaticReviewStore(QueuePolicyStore):
                            (run_id, item["reel_id"], item["version_id"], digest(payload["prepared_state"]), _json(payload), _stamp(now)))
                 self._event(db, run_id, "inspecting", {"reel_id": item["reel_id"], "inspection_performed": False}, now)
             prepared.append(payload)
-        result = {"run_id": run_id, "preparations": prepared, "excluded": preview["excluded"], "inspection_performed": False}
+        result = {"run_id": run_id, "preparations": prepared, "held_candidates": preview["held_candidates"], "excluded": preview["excluded"], "inspection_performed": False}
         (directory / "preparations.json").write_text(_json(result), encoding="utf-8")
         return result
 
