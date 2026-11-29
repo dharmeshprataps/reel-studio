@@ -9,6 +9,12 @@ This file is the entry point for every new chat working on Reel Studio. The proj
 3. Read the brief for your work area below and only the relevant operating documentation.
 4. Check the current files and database before changing them. A previous chat is background, not the source of truth.
 
+When resuming after context compaction, also read [CONTEXT_HANDOFF.md](CONTEXT_HANDOFF.md) and the latest relevant local checkpoint under ignored `output/context-checkpoint-*/`. Issue #18's current checkpoint path is `output/context-checkpoint-20261129/checkpoint.json`; verify its actual capture before using it. Read the current instructions and handoffs before treating an older checkpoint as current state. Reconcile the real ticket, PR head, worker and queue records, then resume its exact next action without starting duplicate agents.
+
+The user's context rule begins checkpointing at **70% observed usage**, finishes by **75%**, and then uses a supported compaction control if available. Save new accepted designs and their rationale before compacting; keep proposals separate. If usage is unavailable, checkpoint at milestones and before long phases without inventing a percentage. The handoff process distinguishes policy from actual telemetry and controls; it does not assert that this chat has compacted or that a threshold is configured.
+
+The [verified desktop composer reference](https://learn.chatgpt.com/docs/reference/slash-commands) documents `/status` and user-side `/compact`, subject to environment availability. After the handoff is saved, use `/compact` in a supported desktop composer; do not equate that instruction with an agent-executed compaction. [The handoff capability note](CONTEXT_HANDOFF.md#verified-user-side-control-and-current-agent-limitation) records the current agent-side limitation.
+
 ## Work areas
 
 | Area | Use it for | Brief |
@@ -43,6 +49,7 @@ Instagram publishing is live for `@indianrightwing_geopolitics`. Only source-cle
 
 ## Before ending work
 
+- Use [the context-handoff checklist](CONTEXT_HANDOFF.md) before compaction as well as at a material stopping point. Record exact evidence, unresolved work and next action; credentials remain in Keychain, with references only in the handoff.
 - Update your area brief's next action and the shared current-state document when the change is material.
 - Record changed files, the exact render or job IDs involved, validation performed, and unresolved issues.
 - Keep one task per chat. Coordinate before touching shared methods in `instagram_queue.py` or routes in `library_server.py`.

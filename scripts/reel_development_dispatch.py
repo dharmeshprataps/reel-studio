@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from clip_pipeline.development_board import DEFAULT_CONFIG, load_config, set_stage, sync, gh_api, issue_stage
-from clip_pipeline.development_queue import DevelopmentQueue, DevelopmentQueueError, _safe_json
+from clip_pipeline.development_queue import DevelopmentQueue, DevelopmentQueueError, ROLE_POLICY_VERSION, _safe_json
 
 STATE = ROOT / 'data/development'
 
@@ -193,6 +193,24 @@ def flush(queue, config):
     return output
 
 
+def resource_handoff(ticket, workspace=None):
+    """Index existing resources without granting or inventing tool capabilities."""
+    runs = ticket.get("runs", [])
+    references = ["AGENTS.md", "docs/START_HERE.md", "docs/DEVELOPMENT_WORKFLOW.md",
+                  "ops/development/COORDINATOR.md", "subprojects/engineering/BRIEF.md",
+                  "docs/decisions/README.md", "resources/index.json", ".agents/skills/"]
+    return {"version": 1, "source_root": str(ROOT), "workspace": workspace,
+            "issue": ticket.get("github_url"), "scope": ticket.get("metadata", {}),
+            "intake_receipt": ticket.get("intake_receipt"),
+            "previous_stages": [{"run_id": r.get("run_id"), "stage": r.get("stage"),
+                "worker_id": r.get("thread_id"), "state": r["state"],
+                "result": r.get("result"), "role_policy": r.get("role_policy")} for r in runs],
+            "references": references,
+            "local_availability": {ref: (ROOT/ref).exists() for ref in references},
+            "tools": "Inherit the available tools and discover relevant connectors/CLIs. Use existing authorized resources; record actual use, unavailable capability and limitations in resource_usage. A manifest does not grant access.",
+            "public_research": "Use the approved local Firecrawl skill/service when external documentation is necessary; local source may suffice."}
+
+
 def plan(queue, config, limit=2, stage=None):
     if type(limit) is not int or not 1<=limit<=2 or stage not in (None,'research','implementation','review'):
         raise ValueError('Require a worker limit of 1 or 2 and a valid optional stage')
@@ -211,21 +229,24 @@ def plan(queue, config, limit=2, stage=None):
         if candidate_stage and (stage is None or candidate_stage==stage):
             candidates.append(({'review':0,'implementation':1,'research':2}[candidate_stage],ticket['metadata'].get('priority',3),ticket,candidate_stage))
     output=[]
+    blockers=[]
     for _,_,ticket,stage in sorted(candidates,key=lambda x:(x[0],x[1],x[2]['ticket_key'])):
         if len(output)>=limit:
             break
         identifier=stage+'-'+uuid.uuid4().hex[:12]
         try:
             claim=queue.claim(ticket['ticket_key'],stage,identifier)
-        except DevelopmentQueueError:
-            continue  # Concurrency/dependency/rework guard leaves the ticket untouched.
+        except DevelopmentQueueError as exc:
+            blockers.append({'ticket':ticket['ticket_key'],'stage':stage,'reason':str(exc)})
+            continue  # The guard leaves existing state and claims untouched.
         run_dir=STATE/'runs'/claim['run_id']
         details=queue.get_ticket(ticket['ticket_key'])
-        manifest={**claim,'ticket':{**ticket,'runs':details['runs']},'source_root':str(ROOT),'result_path':str(run_dir/'result.json')}
+        manifest={**claim,'ticket':details,'source_root':str(ROOT),'result_path':str(run_dir/'result.json'),
+                  'resources':resource_handoff(details)}
         path=run_dir/'claim.json'; write(path,manifest,private=True)
         output.append({'run_id':claim['run_id'],'ticket':ticket['ticket_key'],'stage':stage,
                        'manifest':str(path),'agent_id':identifier})
-    return {'claims':output,'queue':queue.status(),'start_sync':start_sync}
+    return {'claims':output,'queue':queue.status(),'start_sync':start_sync,'readiness_blockers':blockers}
 
 
 def prepare_checkout(manifest, config=None):
@@ -262,6 +283,7 @@ def prepare_checkout(manifest, config=None):
         else:
             git('worktree','add','-b',branch,str(target),'origin/main')
     manifest.update(workspace=str(target),branch=branch if stage!='review' else None)
+    manifest['resources']=resource_handoff(manifest.get('ticket',{}),str(target))
     return manifest
 
 
@@ -270,15 +292,25 @@ def main():
     s=p.add_subparsers(dest='action',required=True)
     c=s.add_parser('plan'); c.add_argument('--limit',type=int,choices=(1,2),default=2)
     c.add_argument('--stage',choices=('research','implementation','review'))
-    s.add_parser('flush'); s.add_parser('status')
+    s.add_parser('flush'); s.add_parser('status'); s.add_parser('capabilities')
+    c=s.add_parser('intake'); c.add_argument('ticket_key'); c.add_argument('receipt')
     c=s.add_parser('checkout'); c.add_argument('manifest')
     c=s.add_parser('bind'); c.add_argument('manifest'); c.add_argument('worker_id')
     c=s.add_parser('finish'); c.add_argument('manifest'); c.add_argument('result')
-    args=p.parse_args(); queue=store(); config=load_config()
+    args=p.parse_args()
+    if args.action=='capabilities':
+        print(json.dumps({'role_policy_version':ROLE_POLICY_VERSION,'actual_worker_field':'thread_id',
+            'intake_receipts':True,'requires_bound_scope_research':True,
+            'resource_usage_receipts':True,'manual_ticket_veto':True,
+            'legacy_active_recovery_preserved':True},indent=2))
+        return
+    queue=store(); config=load_config()
     with locked():
         if args.action=='plan': result=plan(queue,config,args.limit,args.stage)
         elif args.action=='flush': result={'sent':flush(queue,config),'starts':flush_started(queue,config),'synced':len(sync(config,queue))}
         elif args.action=='status': result=queue.status()
+        elif args.action=='intake':
+            result=queue.record_intake(args.ticket_key,json.loads(Path(args.receipt).read_text()))
         else:
             path=Path(args.manifest).resolve()
             if not path.is_relative_to(STATE/'runs') or path.name!='claim.json':
