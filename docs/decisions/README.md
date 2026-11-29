@@ -6,6 +6,8 @@ Store durable architecture and operating choices here so future work can explain
 | --- | --- | --- |
 | DEC-0001 | [Local development board, private GitHub and bounded agent workflow](0001-development-workflow.md) | Accepted design; deployment verification recorded separately |
 | DEC-0002 | [Ticket-first intake for every substantive requested task](0002-ticket-first-intake.md) | Accepted by user; documentation implementation tracked in #16 |
+| DEC-0003 | [Durable context checkpoint before compaction at 70–75%](0003-context-checkpoint-compaction.md) | Accepted user policy; telemetry/control verification and documentation PR tracked in #18 |
+| DEC-0004 | [Distinct ticket-intake, research, implementation and review agents](0004-distinct-role-agents.md) | Accepted user policy; source implementation tracked in #20 |
 
 Use [TEMPLATE.md](TEMPLATE.md) for a new decision. Assign the next unused stable numeric ID; never reuse a withdrawn or superseded ID.
 

@@ -12,6 +12,7 @@ from urllib.request import Request
 
 from clip_pipeline.development_board import Board, NoBoardRedirect, STAGES, contract_from_body, issue_stage, load_config, render_issue, seed, sync
 from clip_pipeline.development_queue import DevelopmentQueue
+from test_development_fixtures import ready_ticket, worker_result, intake
 
 
 class FakeBoard:
@@ -40,7 +41,7 @@ class DevelopmentBoardTests(unittest.TestCase):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         self.root=Path(temp.name);self.queue=DevelopmentQueue(self.root/'queue.sqlite3')
         self.config={'board_url':'http://127.0.0.1:8880','repository':'owner/reel-studio','project_id':1,'view_id':2,'buckets':dict(zip(STAGES,range(1,len(STAGES)+1)))}
-        self.ticket={'key':'RS-001','title':'A bounded source correction','area':'project-hub','kind':'documentation','priority':2,'state':'ready','agent_eligible':True,'problem':'Stale capability statement','acceptance':['Correct the statement'],'allowed_paths':['README.md'],'checks':['Inspect diff'],'dependencies':[],'scope':'A descriptive bounded scope, not the machine enum.','risk':'low'}
+        self.ticket={'key':'RS-001','title':'A bounded source correction','area':'project-hub','kind':'documentation','priority':2,'state':'ready','agent_eligible':True,'problem':'Stale capability statement','acceptance':['Correct the statement'],'allowed_paths':['README.md'],'checks':['Inspect diff'],'dependencies':[],'scope':'A descriptive bounded scope, not the machine enum.','risk':'low','intake_receipt':intake()}
         self.issue=self.make_issue(1,self.ticket)
         FakeBoard.tasks=[];FakeBoard.mutations=[]
 
@@ -55,9 +56,15 @@ class DevelopmentBoardTests(unittest.TestCase):
 
     def finish_implementation(self):
         self.sync();key='owner/reel-studio#1'
+        task=self.queue.get_ticket(key)
+        if not task['runs']:
+            self.queue.upsert_ticket({**task,'state':'research','eligible':True})
+            research=self.queue.claim(key,'research','fixture-prerequisite');self.queue.bind(research['run_id'],research['token'],'research-prerequisite')
+            self.queue.complete(research['run_id'],research['token'],worker_result({}))
+            self.queue.upsert_ticket({**task,'state':'ready','eligible':True})
         run=self.queue.claim(key,'implementation','implementer')
         self.queue.bind(run['run_id'],run['token'],'implementation-thread')
-        self.queue.complete(run['run_id'],run['token'],{'head_sha':'b'*40,'pr_url':'https://github.com/owner/reel-studio/pull/7'})
+        self.queue.complete(run['run_id'],run['token'],worker_result({'head_sha':'b'*40,'pr_url':'https://github.com/owner/reel-studio/pull/7'}))
         return run
 
     def test_seed_idempotent_and_duplicate_batch_does_not_reopen_managed_issue(self):
@@ -70,6 +77,28 @@ class DevelopmentBoardTests(unittest.TestCase):
             first=seed(self.config,[self.ticket,self.ticket]);second=seed(self.config,[self.ticket])
         self.assertEqual(len(first),1);self.assertEqual(second,[]);self.assertEqual(len(calls),1)
         self.assertEqual(saved[0]['state'],'closed')
+
+    def test_seed_requires_creator_receipt_before_creating_a_new_issue(self):
+        ticket={**self.ticket};ticket.pop('intake_receipt')
+        with patch('clip_pipeline.development_board.ensure_labels'),patch('clip_pipeline.development_board.issues',return_value=[]),patch('clip_pipeline.development_board.gh_api') as api:
+            with self.assertRaisesRegex(ValueError,'intake-agent receipt'):
+                seed(self.config,[ticket])
+        api.assert_not_called()
+
+    def test_manual_seeding_and_sync_veto_stray_automatic_labels(self):
+        ticket={**self.ticket,'state':'research','execution':'manual'}
+        with patch('clip_pipeline.development_board.ensure_labels'),patch('clip_pipeline.development_board.issues',return_value=[]),patch('clip_pipeline.development_board.gh_api',return_value={'number':1,'html_url':self.issue['url']}) as api:
+            seed(self.config,[ticket])
+        labels=api.call_args.args[2]['labels']
+        self.assertIn('execution:manual',labels)
+        self.assertNotIn('agent:eligible',labels);self.assertNotIn('agent:research',labels)
+        for manual in ('contract','label'):
+            issue=self.make_issue(1,ticket if manual=='contract' else self.ticket)
+            issue['labels'] += [{'name':'agent:research'}]+([{'name':'execution:manual'}] if manual=='label' else [])
+            record=self.sync([issue])[0]
+            self.assertFalse(record['eligible'])
+            self.assertFalse(self.queue.get_ticket(record['ticket_key'])['eligible'])
+            self.assertEqual(record['metadata']['execution'],'manual')
 
     def test_stage_parsing_rejects_multiple_labels(self):
         issue=deepcopy(self.issue)
@@ -136,13 +165,16 @@ class DevelopmentBoardTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.queue.claim(record['ticket_key'],'implementation','agent')
 
     def test_sync_cannot_reset_active_claim_from_stale_labels(self):
-        self.sync();run=self.queue.claim('owner/reel-studio#1','implementation','implementer')
+        self.sync();task=self.queue.get_ticket('owner/reel-studio#1')
+        self.queue.upsert_ticket({**task,'state':'research'});research=self.queue.claim(task['ticket_key'],'research','fixture-prerequisite')
+        self.queue.bind(research['run_id'],research['token'],'research-prerequisite');self.queue.complete(research['run_id'],research['token'],worker_result({}))
+        self.queue.upsert_ticket({**task,'state':'ready','eligible':True});run=self.queue.claim('owner/reel-studio#1','implementation','implementer')
         self.queue.bind(run['run_id'],run['token'],'implementation-thread')
         issue=deepcopy(self.issue);issue['title']='Changed after claim';issue['labels']=[{'name':'stage:inbox'}]
         record=self.sync([issue])[0];ticket=self.queue.get_ticket('owner/reel-studio#1')
         self.assertEqual(ticket['state'],'doing');self.assertEqual(ticket['revision'],run['input_revision'])
         self.assertEqual(record['state'],'doing');self.assertTrue(record['sync_warnings'])
-        self.assertEqual(ticket['runs'][0]['state'],'running')
+        self.assertTrue(any(r['state']=='running' and r['run_id']==run['run_id'] for r in ticket['runs']))
 
     def test_stale_github_label_cannot_reset_completed_local_transition(self):
         self.finish_implementation()
@@ -154,7 +186,7 @@ class DevelopmentBoardTests(unittest.TestCase):
     def test_stale_label_cannot_resurrect_review_after_approval(self):
         self.finish_implementation();key='owner/reel-studio#1'
         run=self.queue.claim(key,'review','reviewer');self.queue.bind(run['run_id'],run['token'],'review-thread')
-        self.queue.complete(run['run_id'],run['token'],{'head_sha':'b'*40,'verdict':'approved'})
+        self.queue.complete(run['run_id'],run['token'],worker_result({'head_sha':'b'*40,'verdict':'approved'}))
         issue=deepcopy(self.issue);issue['labels']=[{'name':'stage:code_review'},{'name':'agent:eligible'}]
         record=self.sync([issue])[0]
         self.assertEqual(record['state'],'awaiting_merge');self.assertEqual(record['revision'],'b'*40)

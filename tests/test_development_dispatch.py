@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from clip_pipeline.development_queue import DevelopmentQueue, DevelopmentQueueError
 from scripts import reel_development_dispatch as dispatch
+from test_development_fixtures import ready_ticket, worker_result
 
 
 class DevelopmentDispatchTests(unittest.TestCase):
@@ -54,7 +55,7 @@ class DevelopmentDispatchTests(unittest.TestCase):
         data={'ticket_key':f'owner/reel-studio#{number}','title':'Bounded task','state':'ready',
               'eligible':True,'scope':'code','revision':'a'*40,'dependencies':[],'metadata':{'priority':2}}
         data.update(updates)
-        return self.queue.upsert_ticket(data)['ticket']
+        return ready_ticket(self.queue,data)
 
     def claim(self,number=1,stage='research',worker='worker-one'):
         ticket=self.queue.get_ticket(f'owner/reel-studio#{number}')
@@ -67,12 +68,12 @@ class DevelopmentDispatchTests(unittest.TestCase):
 
     def event(self,path,manifest,result):
         target=self.state/'outbox'/(manifest['run_id']+'.json')
-        dispatch.write(target,{'state':'pending','manifest':str(path),'result':result},private=True)
+        dispatch.write(target,{'state':'pending','manifest':str(path),'result':worker_result(result)},private=True)
         return target
 
     def completed_events(self):
         with sqlite3.connect(self.queue.dbpath) as db:
-            return db.execute("SELECT COUNT(*) FROM development_events WHERE event_type='completed'").fetchone()[0]
+            return db.execute("SELECT COUNT(*) FROM development_events WHERE event_type='completed' AND run_id NOT IN (SELECT run_id FROM development_runs WHERE agent_id='fixture-prerequisite')").fetchone()[0]
 
     def command(self,*args):
         output=io.StringIO()
@@ -83,7 +84,7 @@ class DevelopmentDispatchTests(unittest.TestCase):
     def test_finish_persists_private_intent_before_completion_and_replays_once(self):
         self.ticket(state='inbox')
         path,manifest=self.claim()
-        result={'summary':'Evidence saved','artifact':'research-note.md'}
+        result=worker_result({'summary':'Evidence saved','artifact':'research-note.md'})
         result_path=path.parent/'result.json';dispatch.write(result_path,result)
         target=self.state/'outbox'/(manifest['run_id']+'.json')
         complete=self.queue.complete
@@ -189,6 +190,41 @@ class DevelopmentDispatchTests(unittest.TestCase):
         self.assertEqual([claim['ticket'] for claim in planned['claims']],['owner/reel-studio#2'])
         self.assertEqual(self.queue.get_ticket(first['ticket_key'])['runs'],[])
 
+    def test_plan_reports_missing_provenance_without_claiming_and_indexes_resources(self):
+        self.queue.upsert_ticket({'ticket_key':'owner/reel-studio#9','title':'Legacy unadopted',
+            'state':'research','scope':'code','eligible':True,'revision':'a'*40,'metadata':{}})
+        planned=dispatch.plan(self.queue,self.config)
+        self.assertEqual(planned['claims'],[])
+        self.assertIn('intake-agent receipt',planned['readiness_blockers'][0]['reason'])
+        self.assertEqual(self.queue.status()['active_runs'],[])
+        self.ticket(state='inbox')
+        planned=dispatch.plan(self.queue,self.config)
+        saved=json.loads(Path(planned['claims'][0]['manifest']).read_text())
+        self.assertEqual(saved['role_policy']['version'],1)
+        self.assertEqual(saved['resources']['intake_receipt']['agent_id'],'intake-worker')
+        self.assertIn('resources/index.json',saved['resources']['references'])
+        self.assertFalse(saved['resources']['local_availability']['resources/index.json'])
+        self.assertIn('does not grant access',saved['resources']['tools'])
+
+    def test_capability_check_never_opens_a_ledger_or_credentials(self):
+        dispatch.store.reset_mock();dispatch.load_config.reset_mock()
+        capabilities=self.command('capabilities')
+        self.assertEqual(capabilities['role_policy_version'],1)
+        self.assertEqual(capabilities['actual_worker_field'],'thread_id')
+        dispatch.store.assert_not_called();dispatch.load_config.assert_not_called()
+        self.assertEqual(self.api_calls,[])
+
+    def test_intake_cli_records_actual_receipt_without_enrolling_manual_ticket(self):
+        task=self.queue.upsert_ticket({'ticket_key':'owner/reel-studio#8','title':'Manual',
+            'state':'research','scope':'code','eligible':False,'revision':'a'*40,'metadata':{'execution':'manual'}})['ticket']
+        receipt={'version':1,'agent_id':'actual-intake-child','operation':'adopted',
+                 'evidence_ref':'intake.json','resources_ref':'resources.json'}
+        path=self.root/'intake.json';dispatch.write(path,receipt)
+        result=self.command('intake',task['ticket_key'],path)
+        self.assertEqual(result['receipt'],receipt)
+        self.assertFalse(self.queue.get_ticket(task['ticket_key'])['eligible'])
+        self.assertEqual(self.queue.get_ticket(task['ticket_key'])['runs'],[])
+
     def test_main_rejects_an_outside_manifest_before_git_or_completion(self):
         outside=self.root/'claim.json';dispatch.write(outside,{'run_id':'a'*32})
         with self.assertRaisesRegex(ValueError,'saved coordinator claim'):
@@ -249,7 +285,7 @@ class DevelopmentDispatchTests(unittest.TestCase):
         self.ticket()
         implemented=self.queue.claim('owner/reel-studio#1','implementation','implementer')
         self.queue.bind(implemented['run_id'],implemented['token'],'implementation-worker')
-        self.queue.complete(implemented['run_id'],implemented['token'],{'head_sha':self.head,'pr_url':'https://github.com/owner/reel-studio/pull/7'})
+        self.queue.complete(implemented['run_id'],implemented['token'],worker_result({'head_sha':self.head,'pr_url':'https://github.com/owner/reel-studio/pull/7'}))
         path,manifest=self.claim(stage='review',worker='independent-reviewer')
         event=self.event(path,manifest,{'head_sha':self.head,'verdict':'approved'})
         self.head='d'*40
@@ -314,12 +350,12 @@ class DevelopmentDispatchTests(unittest.TestCase):
         self.ticket()
         implemented=self.queue.claim('owner/reel-studio#1','implementation','implementer')
         self.queue.bind(implemented['run_id'],implemented['token'],'implementation-worker')
-        self.queue.complete(implemented['run_id'],implemented['token'],{'head_sha':self.head,'pr_url':'https://github.com/owner/reel-studio/pull/7'})
+        self.queue.complete(implemented['run_id'],implemented['token'],worker_result({'head_sha':self.head,'pr_url':'https://github.com/owner/reel-studio/pull/7'}))
         self.ticket(2,state='inbox');self.ticket(3)
         planned=self.command('plan','--stage','review','--limit','1')
         self.assertEqual([(item['ticket'],item['stage']) for item in planned['claims']],[('owner/reel-studio#1','review')])
         self.assertEqual(self.queue.get_ticket('owner/reel-studio#2')['runs'],[])
-        self.assertEqual(self.queue.get_ticket('owner/reel-studio#3')['runs'],[])
+        self.assertFalse(any(r['state'] in ('running','dispatching','uncertain') for r in self.queue.get_ticket('owner/reel-studio#3')['runs']))
 
 
 if __name__=='__main__':unittest.main()
