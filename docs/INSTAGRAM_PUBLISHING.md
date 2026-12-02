@@ -123,3 +123,45 @@ The HTTPS listener accepts only `/instagram/callback` on localhost; it does not 
 Implementation tests use temporary catalogues, fake credentials, and simulated Meta responses. All 331 Python tests and 31 frontend tests passed after integration. Additional checks verified actual Keychain write/read/delete using a disposable nonsecret item, a real temporary local HTTPS callback with its generated certificate explicitly trusted by the test client, the live portal's paused/unconfigured state, desktop rendering, and a phone-sized layout without horizontal overflow. The automated tests do not perform live Meta authorization, upload, or publication. A successful live connection or publishing-limit preflight is separate from a tested upload/publication.
 
 A pre-feature database backup was saved under `data/backups/before-instagram-*.sqlite3`. The existing eight sources, 130 draft Reels, 190 versions, and zero shared links remained unchanged. Check the live portal for current account authorization, source permission declarations, render approvals, queue contents, and schedule state; these are not fixed documentation snapshots.
+
+## Proposed dated series backend — issue #39
+
+This backend proposal is developed against the automatic queue policy in PR #30. It does not activate the feature, migrate the live catalogue, approve media, confirm source permission, enable posting, or change timers. The operational delimitation request remains separately gated in [issue #38](https://github.com/dharmeshprataps/reel-studio/issues/38).
+
+A dated series records exact account, Reel, current render version and actual SHA-256 identities, plus a stable operator-selected `series_key`, an IANA timezone, an aware `not_before`, authorization note and truthful actor. Registering an unapproved or rights-pending draft is allowed; every normal readiness gate still applies at reservation, claim and publication. The database stores immutable series/entry identities and append-only state events. Registration creates no jobs.
+
+Entries have contiguous sequence numbers and strictly increasing explicit targets, each using one of the current five daily slots. Each entry is independently ready: an earlier failed, skipped or missed entry does not itself block a later entry. Existing account-wide active/uncertain claim and recovery guards still apply. No target shifts, automatic retries, catch-up jobs or substitute Reels are created. Targets must be future at initial registration, unambiguous real wall times, within a span of 30 local dates, with at most 30 entries; `not_before` cannot exceed the first target.
+
+Committed Reels stay outside generic selection, including when automatic policy is off or the active account changes. A commitment can reserve only at its exact target when it is the next future slot within the inclusive 60-minute JIT window. Its target must satisfy `not_before`; planning within that hour may precede the embargo timestamp, but a claim cannot. Legacy lookahead for ordinary uncommitted stock is preserved. A blocked committed slot stays empty with an explicit reason. An elapsed unassigned target is missed and stays locked until explicit cancellation. A saved zone/slot/account change fails closed. Five noncancelled daily job reservations remain the cap.
+
+Registration atomically rejects an already assigned Reel/slot and active commitment conflicts. An identical canonical payload with the same account/key is idempotent, even after its date; a changed payload is a conflict. An existing job always remains frozen. Cancellation requires the exact series digest and a reason, affects only unassigned entries, and reports retained reserved jobs. Cancelled unassigned Reels return to ordinary stock eligibility; a replan requires a new explicit key and fresh validation. Historical jobs, including cancelled jobs, retain the existing unique Reel/slot vetoes.
+
+The existing headless CLI exposes read-only status and preview-first registration/cancellation. These new read-only paths use SQLite `mode=ro` without constructing the publisher, accessing credentials, contacting Meta or initializing schema. Missing schema is reported as uninitialized. No public fake-clock option is provided.
+
+```sh
+python scripts/instagram_publisher.py --db PATH series-status
+python scripts/instagram_publisher.py --db PATH series-register proposal.json
+python scripts/instagram_publisher.py --db PATH series-register proposal.json --apply
+python scripts/instagram_publisher.py --db PATH series-cancel SERIES_KEY --expected-digest DIGEST --reason 'Explicit operator cancellation'
+```
+
+`--apply` is an explicit mutation; its use on the live catalogue requires separately accepted activation. The example structure below uses illustrative identities that must be replaced with read-back current identities and an authorized account. It is not a booked plan.
+
+```json
+{
+  "schema_version": 1,
+  "series_key": "operator-chosen-stable-key",
+  "account_id": "123456",
+  "time_zone": "Asia/Kolkata",
+  "not_before": "2026-12-04T00:00:00+05:30",
+  "authorization_note": "Actual user direction and issue reference",
+  "actor": "assistant",
+  "entries": [
+    {"sequence": 1, "reel_id": 1, "version_id": 1, "sha256": "REPLACE_WITH_EXACT_64_LOWERCASE_HEX", "local_date": "2026-12-04", "slot_time": "09:00"}
+  ]
+}
+```
+
+The loopback API uses the existing Host/origin/JSON guards: `GET /api/instagram/series`, `POST /api/instagram/series` with `{"payload": PAYLOAD, "apply": false}`, and `POST /api/instagram/series/SERIES_KEY/cancel` with `expected_digest`, `reason`, optional truthful `actor` and optional `apply`. Omitted `apply` previews; unknown fields and clock overrides fail. Payloads are bounded to 64 KiB in addition to the existing HTTP body bound. Status reports saved state, current effective readiness/reason, events and actual linked job status separately; a reservation does not assert delivery.
+
+Series jobs record `metadata.selection.basis=user_dated_series`, explicit authorization and exact entry/render/target identity. Their score is a neutral selection placeholder and their reasons state user direction. They receive no model/performance ranking or policy exploration credit. Unassigned commitments are reported separately from free approved stock; timely valid scheduled jobs count once through ordinary scheduled cover.

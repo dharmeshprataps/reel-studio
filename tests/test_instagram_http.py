@@ -107,6 +107,36 @@ class InstagramHTTPTests(unittest.TestCase):
         path.write_text(json.dumps(recipe))
         return self.service.store.library.import_recipe(path)
 
+    def test_series_api_preview_apply_cancel_guards_no_network_or_approval(self):
+        self.service.store.upsert_account("123456789","indianrightwing_geopolitics")
+        reel=self.register_reel("series-http")
+        version=self.service.store.library.get_reel(reel["reel_id"])["versions"][0]
+        payload={"schema_version":1,"series_key":"http-fixture","account_id":"123456789","time_zone":"Asia/Kolkata",
+                 "not_before":"2050-01-04T00:00:00+05:30","actor":"assistant","authorization_note":"Fixture instruction",
+                 "entries":[{"sequence":1,"reel_id":reel["reel_id"],"version_id":version["id"],"sha256":version["sha256"],"local_date":"2050-01-04","slot_time":"09:00"}]}
+        before=self.service.store.dbpath.read_bytes()
+        status,_,preview=self.request("POST","/api/instagram/series",{"payload":payload})
+        self.assertEqual(status,200,preview)
+        self.assertFalse(preview["applied"])
+        self.assertEqual(before,self.service.store.dbpath.read_bytes())
+        status,_,result=self.request("POST","/api/instagram/series",{"payload":payload,"apply":True})
+        self.assertEqual(status,200,result)
+        self.assertTrue(result["applied"])
+        status,_,state=self.request("GET","/api/instagram/series")
+        self.assertEqual(status,200)
+        self.assertEqual(state["entries"][0]["effective_state"],"blocked")
+        self.assertEqual(self.service.store.list_jobs(),[])
+        self.assertEqual(self.service.store.library.get_reel(reel["reel_id"])["status"],"draft")
+        self.assertEqual(self.request("POST","/api/instagram/series",{"payload":payload,"now":"2050-01-04"})[0],400)
+        self.assertEqual(self.request("GET","/api/instagram/series?now=2050-01-04")[0],400)
+        self.assertEqual(self.request("POST","/api/instagram/series?now=2050-01-04",{"payload":payload})[0],400)
+        self.assertEqual(self.request("POST","/api/instagram/series",{"payload":payload},headers={"Origin":"https://evil.example"})[0],403)
+        status,_,cancel=self.request("POST","/api/instagram/series/http-fixture/cancel",{"expected_digest":result["digest"],"reason":"Fixture cancellation"})
+        self.assertEqual(status,200,cancel)
+        self.assertFalse(cancel["applied"])
+        self.assertEqual(self.client.mock_calls,[])
+        self.assertEqual(self.secrets.values,{})
+
     def test_unconfigured_status_has_stable_shape_and_does_not_connect_or_start_worker(self):
         status, headers, result = self.request("GET", "/api/instagram/status")
         self.assertEqual(status, 200)
