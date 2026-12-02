@@ -473,8 +473,9 @@ class InstagramStore:
     def _series_job_reason(self, db, row, current):
         metadata = json.loads(row["metadata_json"])
         selection = metadata.get("selection", {})
-        if selection.get("basis") != "user_dated_series":
-            # A removed tag must not bypass the durable reverse job binding.
+        if not isinstance(selection, dict) or selection.get("basis") != "user_dated_series":
+            # Malformed or removed tags must not bypass the durable reverse job
+            # binding. Unrelated ordinary metadata keeps its existing semantics.
             linked = db.execute("SELECT 1 FROM instagram_series_entries WHERE job_id=?", (row["id"],)).fetchone()
             return "Dated series job provenance changed" if linked else None
         e = next((e for e in self._series_entries(db, row["account_id"]) if e["id"] == selection.get("entry_id")), None)

@@ -773,6 +773,43 @@ class DatedSeriesTests(unittest.TestCase):
         self.store.update_job(second["id"],metadata={"selection":{"basis":"user_dated_series","entry_id":999}})
         with self.assertRaises(LibraryError):service._verify_publication_snapshot(self.store.get_job(second["id"]))
 
+    def test_malformed_linked_selection_skips_with_reason_and_stops_final_publication(self):
+        from clip_pipeline.instagram_service import InstagramService
+        self.register(count=2)
+        self.store.save_settings(enabled=True)
+        service=InstagramService.__new__(InstagramService);service.store=self.store
+        for offset,selection in ((0,None),(3,[])):
+            with self.subTest(selection=selection):
+                job=self.store.plan(now=self.first_window+timedelta(hours=offset))["jobs"][0]
+                changed=self.store.update_job(job["id"],metadata={"selection":selection})
+                # The final service snapshot check must fail through its existing
+                # controlled LibraryError path for both JSON shapes.
+                with self.assertRaises(LibraryError):
+                    service._verify_publication_snapshot(changed)
+                self.assertIsNone(self.store.claim_due(now=self.first_window+timedelta(hours=offset+1)))
+                skipped=self.store.get_job(job["id"])
+                self.assertEqual(skipped["status"],"skipped")
+                self.assertIn("provenance changed",skipped["error"])
+                self.assertEqual(skipped["metadata"]["selection"],selection)
+                self.assertIsNone(skipped["container_id"])
+        self.assertEqual(len(self.store.list_jobs()),2)
+
+    def test_ordinary_unrelated_selection_metadata_retains_claim_and_publication_behavior(self):
+        from clip_pipeline.instagram_service import InstagramService
+        for i in range(3):
+            self.reel("ordinary-selection-"+str(i),start=200+i*40,approved=True,rights="owned")
+        jobs=sorted(self.store.plan(now=self.now)["jobs"],key=lambda j:j["scheduled_at"])
+        self.store.save_settings(enabled=True)
+        service=InstagramService.__new__(InstagramService);service.store=self.store
+        for job,selection in zip(jobs,(None,[],{"basis":"unrelated_note","note":"Ordinary metadata"})):
+            with self.subTest(selection=selection):
+                changed=self.store.update_job(job["id"],metadata={"selection":selection})
+                service._verify_publication_snapshot(changed)
+                claimed=self.store.claim_due(now=datetime.fromisoformat(job["scheduled_at"]))
+                self.assertEqual(claimed["id"],job["id"])
+                self.assertEqual(claimed["metadata"]["selection"],selection)
+                self.store.update_job(job["id"],status="failed",error="Fixture terminal state releases ordinary account guard")
+
     def test_ready_cover_free_and_committed_separate_no_exploration_credit_or_extra_cap(self):
         from clip_pipeline.queue_policy import QueuePolicyStore,ready_cover
         self.register()
