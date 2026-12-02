@@ -33,9 +33,33 @@ def main(argv=None):
     reconcile = sub.add_parser("reconcile", help="Record an already-published Instagram media ID without reposting")
     reconcile.add_argument("job_id", type=int)
     reconcile.add_argument("media_id")
+    sub.add_parser("series-status", help="Read dated commitments without credentials or schema writes")
+    register = sub.add_parser("series-register", help="Preview exact dated intent; --apply registers without approval or jobs")
+    register.add_argument("payload_file", type=Path)
+    register.add_argument("--apply", action="store_true")
+    cancel = sub.add_parser("series-cancel", help="Preview cancellation of unassigned entries; existing jobs stay frozen")
+    cancel.add_argument("series_key")
+    cancel.add_argument("--expected-digest", required=True)
+    cancel.add_argument("--reason", required=True)
+    cancel.add_argument("--actor", choices=("user", "assistant"), default="user")
+    cancel.add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
-    service = InstagramService(args.db)
     try:
+        if args.command.startswith("series-"):
+            from clip_pipeline.instagram_queue import InstagramStore
+            store = InstagramStore(args.db) if getattr(args, "apply", False) else InstagramStore.series_reader(args.db)
+            if args.command == "series-status":
+                result = store.series_status()
+            elif args.command == "series-register":
+                if args.payload_file.stat().st_size > 65536:
+                    raise LibraryError("Series payload must be at most 64 KiB")
+                result = store.register_series(json.loads(args.payload_file.read_text()), apply=args.apply)
+            else:
+                result = store.cancel_series(args.series_key, expected_digest=args.expected_digest,
+                    reason=args.reason, actor=args.actor, apply=args.apply)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        service = InstagramService(args.db)
         if args.command == "run":
             print("Instagram queue worker running; Ctrl-C stops this process. Saved schedule controls posting.", flush=True)
             service.start()
@@ -66,7 +90,7 @@ def main(argv=None):
             result = service.status()
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    except LibraryError as exc:
+    except (LibraryError, OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
 

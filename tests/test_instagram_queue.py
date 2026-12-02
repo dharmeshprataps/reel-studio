@@ -523,6 +523,272 @@ class InstagramQueueTests(unittest.TestCase):
         self.assertNotIn("secret", saved["error"])
         self.assertNotIn("token123", saved["error"])
 
+class DatedSeriesTests(unittest.TestCase):
+    setUp = InstagramQueueTests.setUp
+    reel = InstagramQueueTests.reel
+    connect = InstagramQueueTests.connect
+
+    def setUp(self):
+        InstagramQueueTests.setUp(self)
+        self.connect()
+        self.now = datetime(2026, 12, 3, 2, 30, tzinfo=timezone.utc)
+        self.first_window = self.now + timedelta(days=1)
+
+    def payload(self, count=3, approved=True, rights="owned"):
+        rows = [self.reel("series-" + str(i), start=i*40, approved=approved, rights=rights) for i in range(count)]
+        # Series readiness requires recorded source permission provenance as well as status.
+        if rights == "owned":
+            self.store.declare_rights(rows[0]["video_id"], "owned", "Fixture source ownership evidence")
+        entries = []
+        for i, row in enumerate(rows):
+            version = self.library.get_reel(row["reel_id"])["versions"][0]
+            entries.append({"sequence": i+1, "reel_id": row["reel_id"], "version_id": version["id"],
+                            "sha256": version["sha256"], "local_date": "2026-12-04", "slot_time": ["09:00","12:00","15:00"][i]})
+        return {"schema_version":1, "series_key":"fixture-series", "account_id":"123456", "time_zone":"Asia/Kolkata",
+                "not_before":"2026-12-04T00:00:00+05:30", "authorization_note":"Explicit fixture direction, issue 39", "actor":"assistant", "entries":entries}
+
+    def register(self, **kwargs):
+        value = self.payload(**kwargs)
+        result = self.store.register_series(value, apply=True, now=self.now)
+        return value, result
+
+    def entries(self, now=None):
+        return self.store.series_status(now=now or self.now)["entries"]
+
+    def test_future_locks_no_3dec_leak_policy_off_or_manual_test_and_normal_stock_unchanged(self):
+        value, _ = self.register()
+        before = self.store.get_settings()
+        self.assertEqual(self.store.plan(days=30, now=self.now)["created"], 0)
+        self.assertTrue(all(not r["eligible"] for r in self.store.ranked_reels()))
+        with self.assertRaisesRegex(LibraryError,"not ready"):
+            self.store.test_job(value["entries"][0]["reel_id"], now=self.now)
+        ordinary = self.reel("ordinary", start=200, approved=True, rights="owned")
+        jobs = self.store.plan(days=2, now=self.now)["jobs"]
+        self.assertEqual([j["reel_id"] for j in jobs], [ordinary["reel_id"]])
+        self.assertEqual(before,self.store.get_settings())
+
+    def test_inclusive_jit_exact_targets_independent_failed_and_missed_no_shift(self):
+        value, _ = self.register()
+        self.assertEqual(self.store.plan(days=2,now=self.first_window-timedelta(microseconds=1))["created"],0)
+        first = self.store.plan(days=2,now=self.first_window)["jobs"][0]
+        self.assertEqual(first["reel_id"], value["entries"][0]["reel_id"])
+        self.assertEqual(first["slot_time"],"09:00")
+        self.assertEqual(self.store.plan(now=self.first_window)["created"],0)
+        self.store.update_job(first["id"],status="failed",error="Fixture terminal failure")
+        frozen = self.store.get_job(first["id"])
+        second = self.store.plan(now=self.first_window+timedelta(hours=3))["jobs"][0]
+        self.assertEqual(second["slot_time"],"12:00")
+        self.assertEqual(second["reel_id"],value["entries"][1]["reel_id"])
+        self.assertEqual(frozen,self.store.get_job(first["id"]))
+        self.assertNotIn("queue_policy", second["metadata"])
+        self.assertEqual(second["metadata"]["selection"]["basis"],"user_dated_series")
+        self.assertIn("user-directed",second["rank_reasons"][0])
+        self.assertEqual(self.store.plan(now=self.first_window+timedelta(hours=7))["created"],0)
+        self.assertEqual(self.entries(self.first_window+timedelta(hours=7))[2]["state"],"missed")
+        self.assertTrue(all(not r["eligible"] for r in self.store.ranked_reels()))
+
+    def test_missed_first_and_blocked_second_do_not_block_ready_third(self):
+        value, _ = self.register()
+        self.store.clear_approval(value["entries"][1]["reel_id"])
+        self.assertEqual(self.store.plan(now=self.first_window+timedelta(hours=3))["created"],0)
+        e = self.entries(self.first_window+timedelta(hours=3))
+        self.assertEqual(e[0]["state"],"missed")
+        self.assertEqual(e[1]["state"],"blocked")
+        third = self.store.plan(now=self.first_window+timedelta(hours=6))["jobs"][0]
+        self.assertEqual(third["reel_id"],value["entries"][2]["reel_id"])
+        self.assertEqual(third["slot_time"],"15:00")
+
+    def test_blocked_committed_slot_has_no_generic_substitute(self):
+        value, _ = self.register(count=1,approved=False,rights="unverified")
+        ordinary = self.reel("ordinary",start=200,approved=True,rights="owned")
+        jobs = self.store.plan(now=self.first_window)["jobs"]
+        self.assertEqual([j["slot_time"] for j in jobs],["12:00"])
+        self.assertEqual(jobs[0]["reel_id"],ordinary["reel_id"])
+        self.assertEqual(self.entries()[0]["state"],"blocked")
+        self.assertIn("approved",self.entries()[0]["reason"])
+        self.assertFalse(self.library.get_reel(value["entries"][0]["reel_id"])["status"]=="approved")
+
+    def test_registration_idempotent_changed_key_duplicate_slot_reel_frozen_job_conflicts(self):
+        import copy
+        value, result = self.register(count=1)
+        again = self.store.register_series(value,apply=True,now=self.now+timedelta(days=5))
+        self.assertTrue(again["idempotent"])
+        changed = copy.deepcopy(value); changed["authorization_note"]="Changed direction"
+        with self.assertRaisesRegex(LibraryError,"different payload"):
+            self.store.register_series(changed,apply=True,now=self.now)
+        changed=copy.deepcopy(value);changed["series_key"]="another"
+        with self.assertRaisesRegex(LibraryError,"active commitment"):
+            self.store.register_series(changed,apply=True,now=self.now)
+        job=self.store.plan(now=self.first_window)["jobs"][0]
+        with self.assertRaisesRegex(LibraryError,"frozen job"):
+            self.store.register_series(changed,apply=True,now=self.now)
+        self.assertEqual(job,self.store.get_job(job["id"]))
+        self.assertEqual(result["digest"],again["digest"])
+
+    def test_cancel_preview_releases_only_unassigned_and_requires_digest(self):
+        value, result=self.register()
+        job=self.store.plan(now=self.first_window)["jobs"][0]
+        with self.assertRaisesRegex(LibraryError,"expected_digest"):
+            self.store.cancel_series("fixture-series",expected_digest="wrong",reason="Fixture")
+        reader=InstagramStore.series_reader(self.path)
+        before=self.path.read_bytes()
+        preview=reader.cancel_series("fixture-series",expected_digest=result["digest"],reason="Cancel remaining")
+        self.assertEqual(before,self.path.read_bytes())
+        self.assertEqual(len(preview["cancelled_entry_ids"]),2)
+        cancelled=self.store.cancel_series("fixture-series",expected_digest=result["digest"],reason="Cancel remaining",apply=True)
+        self.assertEqual(cancelled["frozen_jobs"],[{"entry_id":self.entries()[0]["id"],"job_id":job["id"]}])
+        self.assertEqual(job,self.store.get_job(job["id"]))
+        eligible={r["reel_id"] for r in self.store.ranked_reels() if r["eligible"]}
+        self.assertEqual(eligible,{e["reel_id"] for e in value["entries"][1:]})
+
+    def test_stale_version_hash_approval_rights_hold_account_and_schedule_fail_closed(self):
+        value,_=self.register(count=1)
+        e=value["entries"][0]
+        # Each independent gate can block and recover within the same future window.
+        self.store.clear_approval(e["reel_id"])
+        self.assertEqual(self.store.plan(now=self.first_window)["created"],0)
+        self.assertIn("approval",self.entries()[0]["reason"])
+        self.store.approve_version(e["reel_id"])
+        self.store.declare_rights(1,"unverified","Fixture withdrawal")
+        self.assertEqual(self.store.plan(now=self.first_window)["created"],0)
+        self.assertIn("permission",self.entries()[0]["reason"])
+        self.store.declare_rights(1,"owned","Fixture restore")
+        version=self.library.get_reel(e["reel_id"])["versions"][0]
+        video=Path(version["local_video_path"]);original=video.read_bytes();video.write_bytes(b"tampered")
+        self.assertEqual(self.store.plan(now=self.first_window)["created"],0)
+        self.assertIn("hash",self.entries()[0]["reason"])
+        video.write_bytes(original)
+        self.store.review_reel(e["reel_id"],"blocked",version_id=e["version_id"],note="Manual editorial hold")
+        self.assertEqual(self.store.plan(now=self.first_window)["created"],0)
+        self.assertIn("hold",self.entries()[0]["reason"])
+        self.store.upsert_account("654321","indianrightwing_geopolitics")
+        self.assertEqual(self.store.plan(now=self.first_window)["created"],0)
+        self.assertTrue(all(not r["eligible"] for r in self.store.ranked_reels()))
+        self.assertIn("account",self.store.series_status("123456",now=self.now)["entries"][0]["current_reason"])
+
+    def test_new_current_version_never_falls_back_and_registration_rejects_bad_targets(self):
+        import copy
+        value,_=self.register(count=1)
+        e=value["entries"][0]
+        recipe_path=Path(self.library.get_reel(e["reel_id"])["versions"][0]["recipe_path"])
+        recipe=json.loads(recipe_path.read_text());recipe["credit"]="New version fixture"
+        output=Path(recipe["output_video_path"]);output.write_bytes(b"new-render-bytes")
+        recipe["output_sha256"]=hashlib.sha256(output.read_bytes()).hexdigest()
+        recipe_path.write_text(json.dumps(recipe));self.library.import_recipe(recipe_path)
+        self.assertEqual(self.store.plan(now=self.first_window)["created"],0)
+        self.assertIn("version",self.entries()[0]["reason"])
+        for field,bad in (("slot_time","10:00"),("local_date","2026-02-30"),("sha256","0"*64)):
+            malformed=copy.deepcopy(value);malformed["series_key"]="invalid-"+field;malformed["entries"][0][field]=bad
+            with self.assertRaises(LibraryError):self.store.register_series(malformed,now=self.now)
+        with self.store._db(immediate=True) as db:
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE instagram_series_entries SET target_at='2026-12-05' WHERE id=1")
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("DELETE FROM instagram_series_events")
+
+    def test_cap_and_slot_collision_preserve_frozen_jobs_and_cancelled_job_identity(self):
+        self.register(count=1)
+        # Five ordinary jobs were frozen elsewhere before the commitment window.
+        for i in range(5):self.reel("ordinary-"+str(i),start=200+i*40,approved=True,rights="owned")
+        jobs=self.store.plan(now=self.now)["jobs"]
+        # Move fixtures to the target day as prior manual reservations, preserving all
+        # real planner-created fields used by this test's frozen-row assertions.
+        with self.store._db(immediate=True) as db:
+            for i,j in enumerate(jobs):
+                db.execute("UPDATE instagram_jobs SET local_date='2026-12-04',scheduled_at=?,slot_time='test' WHERE id=?",((self.first_window+timedelta(minutes=i)).isoformat(timespec="microseconds"),j["id"]))
+        frozen=self.store.list_jobs()
+        self.assertEqual(self.store.plan(now=self.first_window)["created"],0)
+        self.assertIn("cap",self.entries()[0]["reason"])
+        self.assertEqual(frozen,self.store.list_jobs())
+        # A target collision veto remains even if cancelled: uniqueness/frozen
+        # historical jobs are never adopted or rewritten as series reservations.
+        with self.store._db(immediate=True) as db:
+            db.execute("UPDATE instagram_jobs SET status='cancelled',scheduled_at=? WHERE id=?",((self.first_window+timedelta(hours=1)).isoformat(timespec="microseconds"),jobs[0]["id"]))
+        frozen=self.store.list_jobs()
+        self.assertEqual(self.store.plan(now=self.first_window)["created"],0)
+        self.assertIn("slot",self.entries()[0]["reason"])
+        self.assertEqual(frozen,self.store.list_jobs())
+
+    def test_concurrent_registration_is_idempotent_and_creates_no_distant_jobs(self):
+        value=self.payload(count=1)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(lambda _: self.store.register_series(value,apply=True,now=self.now),range(2)))
+        self.assertEqual(sum(not r["idempotent"] for r in results),1)
+        self.assertEqual(results[0]["series_id"],results[1]["series_id"])
+        self.assertEqual(len(self.entries()),1)
+        self.assertEqual(self.store.list_jobs(),[])
+
+    def test_atomic_reservation_and_concurrent_calls(self):
+        self.register(count=1)
+        with patch.object(self.store,"_series_state",side_effect=LibraryError("Fixture transaction rollback")):
+            with self.assertRaisesRegex(LibraryError,"rollback"):
+                self.store.plan(now=self.first_window)
+        self.assertEqual(self.store.list_jobs(),[])
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(lambda _: self.store.plan(now=self.first_window),range(2)))
+        self.assertEqual(sum(r["created"] for r in results),1)
+        self.assertEqual(self.entries()[0]["job_id"],self.store.list_jobs()[0]["id"])
+
+    def test_read_only_preview_status_no_constructor_migrations_clock_override_or_credentials(self):
+        import io
+        from scripts.instagram_publisher import main
+        value=self.payload(count=1)
+        path=self.root/"payload.json";path.write_text(json.dumps(value))
+        before=self.path.read_bytes()
+        with patch("scripts.instagram_publisher.InstagramService",side_effect=AssertionError("No service")),patch("sys.stdout",new_callable=io.StringIO):
+            self.assertEqual(main(["--db",str(self.path),"series-register",str(path)]),0)
+            self.assertEqual(main(["--db",str(self.path),"series-status"]),0)
+        self.assertEqual(before,self.path.read_bytes())
+        missing=self.root/"missing.sqlite3"
+        self.assertFalse(InstagramStore.series_reader(missing).series_status()["initialized"])
+        self.assertFalse(missing.exists())
+        value["now"]="2026-12-04T09:00:00+05:30"
+        with self.assertRaisesRegex(LibraryError,"clock overrides"):
+            InstagramStore.series_reader(self.path).register_series(value)
+        plain=self.root/"plain.sqlite3";LibraryStore(plain);before=plain.read_bytes()
+        value.pop("now")
+        preview=InstagramStore.series_reader(plain).register_series(value)
+        self.assertFalse(preview["initialized"])
+        self.assertEqual(before,plain.read_bytes())
+
+    def test_claim_final_publish_revalidate_rights_hash_link_and_global_uncertain_guard(self):
+        from clip_pipeline.instagram_service import InstagramService
+        self.register(count=2)
+        first=self.store.plan(now=self.first_window)["jobs"][0]
+        self.store.save_settings(enabled=True)
+        self.assertIsNone(self.store.claim_due(now=self.first_window+timedelta(minutes=59)))
+        claimed=self.store.claim_due(now=self.first_window+timedelta(hours=1))
+        self.assertEqual(first["id"],claimed["id"])
+        second=self.store.plan(now=self.first_window+timedelta(hours=3))["jobs"][0]
+        self.store.update_job(first["id"],status="uncertain")
+        frozen=self.store.get_job(first["id"])
+        self.assertIsNone(self.store.claim_due(now=self.first_window+timedelta(hours=4)))
+        self.assertEqual(frozen,self.store.get_job(first["id"]))
+        service=InstagramService.__new__(InstagramService);service.store=self.store
+        service._verify_publication_snapshot(second)
+        with self.store._db(immediate=True) as db:
+            db.execute("UPDATE instagram_source_rights SET evidence='' WHERE video_id=1")
+        with self.assertRaises(LibraryError):service._verify_publication_snapshot(second)
+        self.store.declare_rights(1,"owned","Fixture restore")
+        self.store.update_job(second["id"],metadata={"selection":{"basis":"user_dated_series","entry_id":999}})
+        with self.assertRaises(LibraryError):service._verify_publication_snapshot(self.store.get_job(second["id"]))
+
+    def test_ready_cover_free_and_committed_separate_no_exploration_credit_or_extra_cap(self):
+        from clip_pipeline.queue_policy import QueuePolicyStore,ready_cover
+        self.register()
+        policy=QueuePolicyStore(self.path);policy.initialize(now=self.now);policy.set_enabled(True,now=self.now)
+        self.assertEqual(self.store.plan(days=30,now=self.now)["created"],0)
+        self.assertEqual(self.store.plan(now=self.first_window-timedelta(microseconds=1))["created"],0)
+        with self.store._db() as db:cover=ready_cover(db,"123456",self.now)
+        self.assertEqual((cover["eligible_unused"],cover["committed_ready"],cover["total"]),(0,3,0))
+        job=self.store.plan(now=self.first_window)["jobs"][0]
+        with self.store._db() as db:cover=ready_cover(db,"123456",self.first_window)
+        self.assertEqual((cover["committed_unassigned"],cover["scheduled_valid"],cover["total"]),(2,1,1))
+        plan=policy.rank("readiness",dry_run=False,now=self.first_window)
+        self.assertEqual(plan["plan"]["exploration_progress"]["selected_policy_job_ids"],[])
+        self.assertNotIn("queue_policy",job["metadata"])
+
+
 
 if __name__ == "__main__":
     unittest.main()

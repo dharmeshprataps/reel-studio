@@ -102,6 +102,11 @@ class LibraryHandler(BaseHTTPRequestHandler):
             if route == "/api/instagram/automatic/history":
                 from .queue_policy import QueuePolicyStore
                 return self._json(200, QueuePolicyStore(self.server.store.dbpath).history())
+            if route == "/api/instagram/series":
+                if parsed.query:
+                    raise LibraryError("Series status accepts no query overrides")
+                from .instagram_queue import InstagramStore
+                return self._json(200, InstagramStore.series_reader(store.dbpath).series_status())
             if route == "/api/instagram/status":
                 return self._json(200, self.server.instagram.status())
             if route == "/instagram/callback":
@@ -180,6 +185,23 @@ class LibraryHandler(BaseHTTPRequestHandler):
             body, store, route = self._body(), self.server.store, urlsplit(self.path).path
             if self.command == "POST" and route.startswith("/api/instagram/"):
                 instagram = self.server.instagram
+                if route.startswith("/api/instagram/series") and urlsplit(self.path).query:
+                    raise LibraryError("Series API accepts no query or clock overrides")
+                if route == "/api/instagram/series":
+                    if set(body) - {"payload", "apply"} or "payload" not in body or type(body.get("apply", False)) is not bool:
+                        raise LibraryError("Require payload and optional apply boolean; clock overrides are not accepted")
+                    from .instagram_queue import InstagramStore
+                    apply = body.get("apply", False)
+                    series = instagram.store if apply else InstagramStore.series_reader(store.dbpath)
+                    return self._json(200, series.register_series(body["payload"], apply=apply))
+                match = re.fullmatch(r"/api/instagram/series/([A-Za-z0-9_-]{1,80})/cancel", route)
+                if match:
+                    if set(body) - {"expected_digest", "reason", "actor", "apply"} or not {"expected_digest", "reason"} <= set(body) or type(body.get("apply", False)) is not bool:
+                        raise LibraryError("Require expected_digest, reason and optional actor/apply; no clock overrides")
+                    from .instagram_queue import InstagramStore
+                    apply = body.get("apply", False)
+                    series = instagram.store if apply else InstagramStore.series_reader(store.dbpath)
+                    return self._json(200, series.cancel_series(match[1], **body))
                 if route == "/api/instagram/config":
                     return self._json(200, instagram.configure(body))
                 if route == "/api/instagram/connect":

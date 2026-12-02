@@ -112,8 +112,33 @@ def approval_account_matches(db, reel_id, account_id):
     """Automatic-origin approvals remain account-scoped even with policy disabled.
 
     A later explicit manual approval event (or a deliberate new approve_version
-    timestamp) overrides the origin. Existing manual/legacy approvals stay portable.
+    timestamp) overrides the origin. Existing uncommitted manual/legacy approvals
+    stay portable. Reserved user series additionally retain their exact account,
+    job provenance, current approval, rights evidence and actual render binding.
     """
+    # The publication service already calls this helper immediately before upload
+    # and publish. Keep exact series provenance/rights/hash gates there as well as
+    # at claim, without changing ordinary manual/automatic approval semantics.
+    if exists(db, "instagram_series_entries"):
+        from .instagram_queue import InstagramStore
+        reader = InstagramStore.series_reader(db.execute("PRAGMA database_list").fetchone()[2])
+        for entry in reader._series_entries(db):
+            if entry["reel_id"] != reel_id or entry["job_id"] is None:
+                continue
+            if entry["account_id"] != str(account_id):
+                return False
+            job = db.execute("SELECT * FROM instagram_jobs WHERE id=?", (entry["job_id"],)).fetchone()
+            settings = reader._settings(db)
+            account = db.execute("SELECT username FROM instagram_accounts WHERE id=? AND connected=1", (str(account_id),)).fetchone()
+            if (not job or entry["state"] != "reserved" or not account
+                    or account[0] != settings["expected_username"] or str(settings["active_account_id"]) != str(account_id)
+                    or settings["time_zone"] != entry["time_zone"] or entry["slot_time"] not in settings["slots"]
+                    or any(entry[a] != job[b] for a,b in (("account_id","account_id"),("reel_id","reel_id"),("version_id","version_id"),("sha256","sha256"),("target_at","scheduled_at"),("local_date","local_date"),("slot_time","slot_time"),("time_zone","time_zone")))
+                    or json.loads(job["metadata_json"]).get("selection") != reader._series_selection(entry)):
+                return False
+            row = next((r for r in current_rows(db) if r["id"] == reel_id), None)
+            if not row or (row["version_id"],row["sha256"]) != (entry["version_id"],entry["sha256"]) or valid_render(db,row):
+                return False
     if not exists(db, "automatic_evidence"):
         return True
     bound = db.execute("""SELECT r.account_id FROM automatic_evidence e
@@ -150,9 +175,20 @@ def ready_cover(db, account_id, now=None):
     account = db.execute("SELECT * FROM instagram_accounts WHERE id=? AND connected=1", (str(account_id),)).fetchone()
     settings = json.loads(db.execute("SELECT data_json FROM instagram_settings WHERE id=1").fetchone()[0])
     account_valid = bool(account and account["username"] == settings.get("expected_username") and str(settings.get("active_account_id")) == str(account_id))
+    from .instagram_queue import InstagramStore
+    reader = InstagramStore.series_reader(db.execute("PRAGMA database_list").fetchone()[2])
+    commitments = reader._series_entries(db)
+    locked = {e["reel_id"] for e in commitments if e["state"] != "cancelled"}
+    unassigned = []
+    for e in commitments:
+        if e["account_id"] != str(account_id) or e["job_id"] is not None or e["state"] == "cancelled":
+            continue
+        reason = "Target elapsed; no catch-up" if _clock(e["target_at"]) <= current else reader._series_reason(db,e,settings,current)
+        unassigned.append({"entry_id":e["id"],"reel_id":e["reel_id"],"target_at":e["target_at"],
+                           "state":"missed" if _clock(e["target_at"]) <= current else "blocked" if reason else "pending", "ready":not reason,"reason":reason})
     unused, scheduled, invalid = [], [], []
     for row in rows.values():
-        if account_valid and row["id"] not in used and approval_account_matches(db, row["id"], account_id) and not holds(db, row["id"]) and not valid_render(db, row):
+        if account_valid and row["id"] not in locked and row["id"] not in used and approval_account_matches(db, row["id"], account_id) and not holds(db, row["id"]) and not valid_render(db, row):
             unused.append(row["id"])
     for job in jobs:
         if job["status"] != "scheduled" or json.loads(job["metadata_json"]).get("manual_test") or _clock(job["scheduled_at"]) <= current:
@@ -170,6 +206,10 @@ def ready_cover(db, account_id, now=None):
         else:
             scheduled.append(job["id"])
     return {"target": PARAMETERS["target_cover"], "eligible_unused": len(unused), "eligible_unused_reel_ids": unused,
+            "committed_unassigned": len(unassigned), "commitments": unassigned,
+            "committed_ready": sum(e["ready"] for e in unassigned),
+            "committed_blocked": sum(e["state"] == "blocked" for e in unassigned),
+            "committed_missed": sum(e["state"] == "missed" for e in unassigned),
             "scheduled_valid": len(scheduled), "scheduled_valid_job_ids": scheduled, "scheduled_invalid": invalid,
             "total": len(unused) + len(scheduled), "shortfall": max(0, PARAMETERS["target_cover"] - len(unused) - len(scheduled))}
 

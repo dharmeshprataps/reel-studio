@@ -174,6 +174,35 @@ class InstagramStore:
                   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
                   UNIQUE(account_id,reel_id), UNIQUE(account_id,scheduled_at));
                 CREATE INDEX IF NOT EXISTS instagram_jobs_due ON instagram_jobs(account_id,status,scheduled_at);
+                CREATE TABLE IF NOT EXISTS instagram_series (
+                  id INTEGER PRIMARY KEY, series_key TEXT NOT NULL, account_id TEXT NOT NULL REFERENCES instagram_accounts(id),
+                  time_zone TEXT NOT NULL, not_before TEXT NOT NULL, authorization_note TEXT NOT NULL, actor TEXT NOT NULL,
+                  digest TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(account_id,series_key));
+                CREATE TABLE IF NOT EXISTS instagram_series_entries (
+                  id INTEGER PRIMARY KEY, series_id INTEGER NOT NULL REFERENCES instagram_series(id), account_id TEXT NOT NULL REFERENCES instagram_accounts(id),
+                  sequence INTEGER NOT NULL, reel_id INTEGER NOT NULL REFERENCES reels(id), version_id INTEGER NOT NULL REFERENCES versions(id),
+                  sha256 TEXT NOT NULL, local_date TEXT NOT NULL, slot_time TEXT NOT NULL, target_at TEXT NOT NULL,
+                  state TEXT NOT NULL CHECK(state IN ('pending','blocked','reserved','missed','cancelled')), reason TEXT NOT NULL,
+                  job_id INTEGER UNIQUE REFERENCES instagram_jobs(id), updated_at TEXT NOT NULL, UNIQUE(series_id,sequence));
+                CREATE UNIQUE INDEX IF NOT EXISTS instagram_series_active_reel ON instagram_series_entries(account_id,reel_id) WHERE state!='cancelled';
+                CREATE UNIQUE INDEX IF NOT EXISTS instagram_series_active_slot ON instagram_series_entries(account_id,target_at) WHERE state!='cancelled';
+                CREATE TABLE IF NOT EXISTS instagram_series_events (
+                  id INTEGER PRIMARY KEY, entry_id INTEGER NOT NULL REFERENCES instagram_series_entries(id),
+                  state TEXT NOT NULL, reason TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL);
+                CREATE TRIGGER IF NOT EXISTS instagram_series_immutable BEFORE UPDATE ON instagram_series
+                  BEGIN SELECT RAISE(ABORT,'Series identity is immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS instagram_series_no_delete BEFORE DELETE ON instagram_series
+                  BEGIN SELECT RAISE(ABORT,'Series history is immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS instagram_series_entry_identity BEFORE UPDATE OF series_id,account_id,sequence,reel_id,version_id,sha256,local_date,slot_time,target_at ON instagram_series_entries
+                  BEGIN SELECT RAISE(ABORT,'Series entry identity is immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS instagram_series_entry_frozen BEFORE UPDATE ON instagram_series_entries WHEN OLD.job_id IS NOT NULL OR OLD.state='cancelled'
+                  BEGIN SELECT RAISE(ABORT,'Reserved or cancelled series entry is frozen'); END;
+                CREATE TRIGGER IF NOT EXISTS instagram_series_entry_no_delete BEFORE DELETE ON instagram_series_entries
+                  BEGIN SELECT RAISE(ABORT,'Series entry history is immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS instagram_series_events_no_update BEFORE UPDATE ON instagram_series_events
+                  BEGIN SELECT RAISE(ABORT,'Series events are append-only'); END;
+                CREATE TRIGGER IF NOT EXISTS instagram_series_events_no_delete BEFORE DELETE ON instagram_series_events
+                  BEGIN SELECT RAISE(ABORT,'Series events are append-only'); END;
                 CREATE TABLE IF NOT EXISTS instagram_metrics (
                   job_id INTEGER PRIMARY KEY REFERENCES instagram_jobs(id), metrics_json TEXT NOT NULL,
                   fetched_at TEXT NOT NULL);
@@ -208,7 +237,14 @@ class InstagramStore:
 
     @contextmanager
     def _db(self, immediate=False):
-        db = sqlite3.connect(self.dbpath, timeout=30)
+        if getattr(self, "_series_read_only", False):
+            if immediate:
+                raise LibraryError("Series inspection is read-only")
+            if not Path(self.dbpath).is_file():
+                raise LibraryError("Series catalogue does not exist; read-only preview creates nothing")
+            db = sqlite3.connect(Path(self.dbpath).as_uri() + "?mode=ro", uri=True, timeout=30)
+        else:
+            db = sqlite3.connect(self.dbpath, timeout=30)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         try:
@@ -220,6 +256,240 @@ class InstagramStore:
             raise LibraryError(f"Instagram queue operation failed: {exc}") from exc
         finally:
             db.close()
+
+    @classmethod
+    def series_reader(cls, dbpath=DEFAULT_DB):
+        """Open series inspection/previews without constructors or schema writes."""
+        reader = cls.__new__(cls)
+        reader.dbpath = Path(dbpath).expanduser().resolve()
+        reader._series_read_only = True
+        return reader
+
+    @staticmethod
+    def _series_exists(db):
+        return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='instagram_series'").fetchone())
+
+    def _series_entries(self, db, account_id=None):
+        if not self._series_exists(db):
+            return []
+        where, args = (" WHERE s.account_id=?", (str(account_id),)) if account_id is not None else ("", ())
+        return [dict(r) for r in db.execute("""SELECT e.*,s.series_key,s.digest,s.account_id,s.time_zone,s.not_before,
+            s.authorization_note,s.actor FROM instagram_series_entries e JOIN instagram_series s ON s.id=e.series_id"""
+            + where + " ORDER BY e.target_at,e.id", args)]
+
+    def _series_reason(self, db, entry, settings, current, *, claim=False):
+        """Exact immutable intent plus all normal readiness gates; no predecessor dependency."""
+        from .queue_policy import current_rows, holds, approval_account_matches, valid_render
+        account = db.execute("SELECT * FROM instagram_accounts WHERE id=? AND connected=1", (entry["account_id"],)).fetchone()
+        if (str(settings["active_account_id"]) != entry["account_id"] or not account
+                or account["username"] != settings["expected_username"]):
+            return "Committed account is not the connected target account"
+        if settings["time_zone"] != entry["time_zone"] or entry["slot_time"] not in settings["slots"]:
+            return "Committed timezone or slot no longer matches the saved schedule"
+        if _clock(entry["target_at"]) < _clock(entry["not_before"]):
+            return "Committed target precedes not_before"
+        if claim and current < _clock(entry["not_before"]):
+            return "Dated series not_before has not arrived"
+        row = next((r for r in current_rows(db) if r["id"] == entry["reel_id"]), None)
+        if not row or (row["version_id"], row["sha256"]) != (entry["version_id"], entry["sha256"]):
+            return "Committed current version or render hash changed"
+        if holds(db, entry["reel_id"]):
+            return "Explicit quality hold requires authorized resolution"
+        reason = valid_render(db, row)
+        if reason:
+            return reason
+        if not approval_account_matches(db, entry["reel_id"], entry["account_id"]):
+            return "Approval account or reserved series snapshot no longer matches"
+        if not claim and db.execute("SELECT 1 FROM instagram_jobs WHERE account_id=? AND reel_id=?", (entry["account_id"], entry["reel_id"])).fetchone():
+            return "Committed Reel already has an Instagram job"
+        return None
+
+    def series_status(self, account_id=None, *, now=None):
+        if not Path(self.dbpath).is_file():
+            return {"initialized": False, "series": [], "entries": []}
+        with self._db() as db:
+            if not self._series_exists(db):
+                return {"initialized": False, "series": [], "entries": []}
+            settings, current = self._settings(db), _clock(now)
+            account_id = str(account_id) if account_id is not None else None
+            entries = self._series_entries(db, account_id)
+            for e in entries:
+                e["job_status"] = None
+                if e["job_id"] is not None:
+                    job = db.execute("SELECT status FROM instagram_jobs WHERE id=?", (e["job_id"],)).fetchone()
+                    e["job_status"] = job[0] if job else None
+                elif e["state"] != "cancelled":
+                    e["current_reason"] = ("Target elapsed; no catch-up" if _clock(e["target_at"]) <= current
+                        else self._series_reason(db, e, settings, current))
+                    e["effective_state"] = "missed" if _clock(e["target_at"]) <= current else "blocked" if e["current_reason"] else "pending"
+                    e["ready"] = not e["current_reason"]
+                e["events"] = [dict(r) for r in db.execute("SELECT state,reason,actor,created_at FROM instagram_series_events WHERE entry_id=? ORDER BY id", (e["id"],))]
+            where, args = (" WHERE account_id=?", (account_id,)) if account_id is not None else ("", ())
+            series = [dict(r) for r in db.execute("SELECT id,series_key,digest,account_id,time_zone,not_before,authorization_note,actor,created_at FROM instagram_series" + where + " ORDER BY id", args)]
+            return {"initialized": True, "active_account_id": settings["active_account_id"], "series": series, "entries": entries}
+
+    def _series_payload(self, payload):
+        fields = {"schema_version", "series_key", "account_id", "time_zone", "not_before", "authorization_note", "actor", "entries"}
+        if not isinstance(payload, dict) or set(payload) != fields or len(_json(payload).encode()) > 65536:
+            raise LibraryError("Require exactly the dated series fields, at most 64 KiB; clock overrides are not accepted")
+        if type(payload["schema_version"]) is not int or payload["schema_version"] != 1:
+            raise LibraryError("Require series schema_version 1")
+        result = dict(payload)
+        if not isinstance(result["series_key"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", result["series_key"]):
+            raise LibraryError("Require a stable series_key of 1–80 letters, digits, underscores or hyphens")
+        if not isinstance(result["account_id"], str) or not re.fullmatch(r"\d{1,40}", result["account_id"]):
+            raise LibraryError("Require the exact account_id as a numeric string")
+        if not isinstance(result["actor"], str) or result["actor"] not in {"user", "assistant"}:
+            raise LibraryError("Require truthful user or assistant actor")
+        note = result["authorization_note"]
+        if not isinstance(note, str) or not note.strip() or len(note) > 2000:
+            raise LibraryError("Require a nonempty authorization_note of at most 2000 characters")
+        result["not_before"] = _stamp(result["not_before"])
+        try:
+            zone = ZoneInfo(result["time_zone"])
+        except (ZoneInfoNotFoundError, TypeError, ValueError) as exc:
+            raise LibraryError("Require a valid IANA timezone") from exc
+        entries = result["entries"]
+        if not isinstance(entries, list) or not 1 <= len(entries) <= 30:
+            raise LibraryError("Require 1–30 ordered series entries")
+        normalized, reels, targets = [], set(), set()
+        for sequence, e in enumerate(entries, 1):
+            if not isinstance(e, dict) or set(e) != {"sequence", "reel_id", "version_id", "sha256", "local_date", "slot_time"}:
+                raise LibraryError("Require exact series entry fields")
+            if type(e["sequence"]) is not int or e["sequence"] != sequence:
+                raise LibraryError("Require contiguous sequence 1..N")
+            if any(type(e[k]) is not int or e[k] < 1 for k in ("reel_id", "version_id")):
+                raise LibraryError("Require numeric Reel/current version IDs")
+            if not isinstance(e["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", e["sha256"]):
+                raise LibraryError("Require an exact lowercase SHA-256 fingerprint")
+            if not isinstance(e["local_date"], str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", e["local_date"]):
+                raise LibraryError("Require local_date YYYY-MM-DD")
+            if not isinstance(e["slot_time"], str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", e["slot_time"]):
+                raise LibraryError("Require slot_time HH:MM")
+            try:
+                wall = datetime.fromisoformat(e["local_date"] + "T" + e["slot_time"])
+            except ValueError as exc:
+                raise LibraryError("Require a valid local date") from exc
+            local = wall.replace(tzinfo=zone)
+            point = local.astimezone(timezone.utc)
+            if point.astimezone(zone).replace(tzinfo=None) != wall or local.utcoffset() != wall.replace(tzinfo=zone, fold=1).utcoffset():
+                raise LibraryError("Nonexistent or ambiguous local target time")
+            target = _stamp(point)
+            if e["reel_id"] in reels or target in targets or (normalized and target <= normalized[-1]["target_at"]):
+                raise LibraryError("Require distinct Reels and strictly increasing target slots")
+            reels.add(e["reel_id"])
+            targets.add(target)
+            normalized.append({**e, "target_at": target})
+        if (datetime.fromisoformat(normalized[-1]["local_date"]).date() - datetime.fromisoformat(normalized[0]["local_date"]).date()).days > 29:
+            raise LibraryError("Series must fit within 30 local dates")
+        if _clock(result["not_before"]) > _clock(normalized[0]["target_at"]):
+            raise LibraryError("not_before must not be later than the first target")
+        result["entries"] = normalized
+        return result
+
+    def register_series(self, payload, *, apply=False, now=None):
+        """Preview by default; register exact intent without granting approval or rights."""
+        if type(apply) is not bool:
+            raise LibraryError("apply must be true or false")
+        if apply and getattr(self, "_series_read_only", False):
+            raise LibraryError("Read-only series reader cannot apply changes")
+        value, current = self._series_payload(payload), _clock(now)
+        digest = hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+        with self._db(immediate=apply) as db:
+            initialized = self._series_exists(db)
+            previous = db.execute("SELECT * FROM instagram_series WHERE account_id=? AND series_key=?", (value["account_id"], value["series_key"])).fetchone() if initialized else None
+            if previous:
+                if previous["digest"] != digest:
+                    raise LibraryError("series_key already records a different payload")
+                return {"applied": apply, "idempotent": True, "digest": digest, "series_id": previous["id"]}
+            if not initialized and not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='instagram_settings'").fetchone():
+                return {"applied": False, "initialized": False, "digest": digest, "payload": value,
+                        "effect": "Instagram schema initialization required; preview creates nothing"}
+            settings = self._settings(db)
+            account = db.execute("SELECT * FROM instagram_accounts WHERE id=? AND connected=1", (value["account_id"],)).fetchone()
+            if not account or account["username"] != settings["expected_username"] or str(settings["active_account_id"]) != value["account_id"]:
+                raise LibraryError("Series account must be the connected target account")
+            if value["time_zone"] != settings["time_zone"]:
+                raise LibraryError("Series timezone must match the saved schedule")
+            existing = self._series_entries(db, value["account_id"])
+            for e in value["entries"]:
+                if _clock(e["target_at"]) <= current:
+                    raise LibraryError("Series target must be strictly future; no catch-up")
+                if e["slot_time"] not in settings["slots"]:
+                    raise LibraryError("Series target must use an existing daily slot")
+                row = db.execute("SELECT x.* FROM versions x WHERE x.reel_id=? ORDER BY x.id DESC LIMIT 1", (e["reel_id"],)).fetchone()
+                if not row or (row["id"], row["sha256"]) != (e["version_id"], e["sha256"]):
+                    raise LibraryError("Require the exact current Reel/version/hash")
+                try:
+                    path = Path(row["local_video_path"])
+                    if path.suffix.lower() != ".mp4" or not 0 < path.stat().st_size <= 300 * 1024 * 1024 or _file_hash(path) != e["sha256"]:
+                        raise LibraryError("Committed MP4 is invalid or its actual hash changed")
+                except OSError:
+                    raise LibraryError("Committed MP4 is missing or unreadable") from None
+                if db.execute("SELECT 1 FROM instagram_jobs WHERE account_id=? AND (reel_id=? OR scheduled_at=?)", (value["account_id"], e["reel_id"], e["target_at"])).fetchone():
+                    raise LibraryError("An existing frozen job conflicts with the Reel or target")
+                if any(r["state"] != "cancelled" and (r["reel_id"] == e["reel_id"] or r["target_at"] == e["target_at"]) for r in existing):
+                    raise LibraryError("An active commitment conflicts with the Reel or target")
+            if apply:
+                stamp = _stamp(current)
+                identifier = db.execute("INSERT INTO instagram_series(series_key,account_id,time_zone,not_before,authorization_note,actor,digest,payload_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)", (value["series_key"], value["account_id"], value["time_zone"], value["not_before"], value["authorization_note"], value["actor"], digest, _json(value), stamp)).lastrowid
+                for e in value["entries"]:
+                    entry_id = db.execute("INSERT INTO instagram_series_entries(series_id,account_id,sequence,reel_id,version_id,sha256,local_date,slot_time,target_at,state,reason,updated_at) VALUES(?,?,?,?,?,?,?,?,?,'pending','Intent registered; readiness remains independently gated',?)", (identifier, value["account_id"], e["sequence"], e["reel_id"], e["version_id"], e["sha256"], e["local_date"], e["slot_time"], e["target_at"], stamp)).lastrowid
+                    db.execute("INSERT INTO instagram_series_events(entry_id,state,reason,actor,created_at) VALUES(?,'pending',?,?,?)", (entry_id, value["authorization_note"], value["actor"], stamp))
+            else:
+                identifier = None
+            return {"applied": apply, "idempotent": False, "initialized": initialized, "digest": digest, "series_id": identifier, "payload": value,
+                    "effect": "Locks exact Reels from generic selection; grants no approval, rights or jobs"}
+
+    def cancel_series(self, series_key, *, expected_digest, reason, actor="user", apply=False, now=None):
+        if type(apply) is not bool or not isinstance(actor, str) or actor not in {"user", "assistant"} or not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
+            raise LibraryError("Require apply boolean, truthful actor and nonempty reason (at most 2000 characters)")
+        if apply and getattr(self, "_series_read_only", False):
+            raise LibraryError("Read-only series reader cannot apply changes")
+        with self._db(immediate=apply) as db:
+            if not self._series_exists(db):
+                raise LibraryError("Series schema is uninitialized")
+            account_id = str(self._settings(db)["active_account_id"] or "")
+            row = db.execute("SELECT * FROM instagram_series WHERE account_id=? AND series_key=?", (account_id, series_key)).fetchone()
+            if not row or row["digest"] != expected_digest:
+                raise LibraryError("Require the exact account series and expected_digest")
+            entries = [r for r in self._series_entries(db, account_id) if r["series_id"] == row["id"]]
+            cancelled = [e["id"] for e in entries if e["job_id"] is None and e["state"] != "cancelled"]
+            frozen = [{"entry_id": e["id"], "job_id": e["job_id"]} for e in entries if e["job_id"] is not None]
+            if apply:
+                for entry_id in cancelled:
+                    self._series_state(db, entry_id, "cancelled", reason, now, actor=actor)
+            return {"applied": apply, "cancelled_entry_ids": cancelled, "frozen_jobs": frozen,
+                    "effect": "Unassigned cancelled Reels return to ordinary eligibility; existing jobs remain frozen"}
+
+    def _series_state(self, db, entry_id, state, reason, now, *, job_id=None, actor="planner"):
+        row = db.execute("SELECT state,reason,job_id FROM instagram_series_entries WHERE id=?", (entry_id,)).fetchone()
+        if row and (row["state"], row["reason"], row["job_id"]) == (state, reason, job_id):
+            return
+        stamp = _stamp(now)
+        db.execute("UPDATE instagram_series_entries SET state=?,reason=?,job_id=?,updated_at=? WHERE id=?", (state, reason, job_id, stamp, entry_id))
+        db.execute("INSERT INTO instagram_series_events(entry_id,state,reason,actor,created_at) VALUES(?,?,?,?,?)", (entry_id, state, reason, actor, stamp))
+
+    def _series_job_reason(self, db, row, current):
+        metadata = json.loads(row["metadata_json"])
+        selection = metadata.get("selection", {})
+        if selection.get("basis") != "user_dated_series":
+            # A removed tag must not bypass the durable reverse job binding.
+            linked = db.execute("SELECT 1 FROM instagram_series_entries WHERE job_id=?", (row["id"],)).fetchone()
+            return "Dated series job provenance changed" if linked else None
+        e = next((e for e in self._series_entries(db, row["account_id"]) if e["id"] == selection.get("entry_id")), None)
+        if (not e or e["job_id"] != row["id"] or e["state"] != "reserved"
+                or any(e[a] != row[b] for a,b in (("account_id","account_id"),("reel_id","reel_id"),("version_id","version_id"),("sha256","sha256"),("target_at","scheduled_at"),("local_date","local_date"),("slot_time","slot_time"),("time_zone","time_zone")))
+                or selection != self._series_selection(e)):
+            return "Dated series job no longer matches its immutable commitment"
+        return self._series_reason(db, e, self._settings(db), current, claim=True)
+
+    @staticmethod
+    def _series_selection(e):
+        return {"basis": "user_dated_series", "series_key": e["series_key"], "digest": e["digest"],
+                "entry_id": e["id"], "sequence": e["sequence"], "target_at": e["target_at"],
+                "not_before": e["not_before"], "authorization_note": e["authorization_note"], "actor": e["actor"],
+                "reel_id": e["reel_id"], "version_id": e["version_id"], "sha256": e["sha256"], "account_id": e["account_id"]}
 
     def _settings(self, db):
         row = db.execute("SELECT data_json FROM instagram_settings WHERE id=1").fetchone()
@@ -484,6 +754,7 @@ class InstagramStore:
         overrides = {r["reel_id"]: dict(r) for r in db.execute("SELECT * FROM instagram_editorial_scores")}
         approvals = {r["reel_id"]: dict(r) for r in db.execute("SELECT * FROM instagram_version_approvals")}
         used = {r["reel_id"]: r["status"] for r in db.execute("SELECT reel_id,status FROM instagram_jobs WHERE account_id=?", (account_id,))}
+        committed = {e["reel_id"] for e in self._series_entries(db) if e["state"] != "cancelled"}
         performance = self._performance(db, account_id) if not automatic and not raw_editorial and settings["ranking_mode"] == "editorial_then_performance" else {}
         result = []
         presentation_config = load_editorial_config()
@@ -535,6 +806,8 @@ class InstagramStore:
             blockers.extend("Explicit quality hold: " + h["reason"] for h in policy_holds(db,item["id"]))
             if not approval_account_matches(db, item["id"], account_id):
                 blockers.append("Automatic approval belongs to another account")
+            if item["id"] in committed:
+                blockers.append("Reel is locked to an explicit dated series commitment")
             if item["id"] in used:
                 blockers.append("Already has an Instagram job (" + used[item["id"]] + ")")
             if not Path(item["local_video_path"]).is_file():
@@ -703,7 +976,13 @@ class InstagramStore:
                     db.execute("RELEASE automatic_readiness")
                     self.policy_plan_error = "Current queue plan unavailable; new reservations held, existing jobs retain recovery guards"
                     return {"created": 0, "job_ids": [], "jobs": [], "time_zone": settings["time_zone"], "daily_limit": 5, "policy_error": self.policy_plan_error}
+            commitments = self._series_entries(db, account_id)
+            for e in commitments:
+                if e["job_id"] is None and e["state"] != "cancelled" and _clock(e["target_at"]) <= current:
+                    self._series_state(db, e["id"], "missed", "Target elapsed; no catch-up or automatic shift", current)
+            commitments = {e["target_at"]: e for e in self._series_entries(db, account_id) if e["job_id"] is None and e["state"] != "cancelled"}
             eligible = [r for r in self._ranked(db, account_id) if r["eligible"]]
+            raw_reels = None
             zone = ZoneInfo(settings["time_zone"])
             local_now = current.astimezone(zone)
             next_future_seen = False
@@ -711,23 +990,39 @@ class InstagramStore:
                 day = local_now.date() + timedelta(days=offset)
                 count = db.execute("SELECT count(*) FROM instagram_jobs WHERE account_id=? AND local_date=? AND status!='cancelled'", (account_id, day.isoformat())).fetchone()[0]
                 for slot in settings["slots"]:
-                    if count >= 5 or not eligible:
-                        break
                     hour, minute = (int(part) for part in slot.split(":"))
                     local = datetime.combine(day, time(hour, minute), tzinfo=zone)
                     scheduled = local.astimezone(timezone.utc)
                     # Reject nonexistent local wall times at DST transitions.
                     if scheduled.astimezone(zone).replace(tzinfo=None) != local.replace(tzinfo=None) or scheduled <= current:
                         continue
-                    if automatic:
-                        # The next future slot is frozen if already assigned. Later slots
-                        # cannot be reserved around it, and missed slots never catch up.
-                        if next_future_seen or scheduled > current + timedelta(minutes=60):
+                    is_next = not next_future_seen
+                    next_future_seen = True
+                    entry = commitments.get(_stamp(scheduled))
+                    if entry:
+                        # User-directed commitments always use JIT, including legacy mode.
+                        if not is_next or scheduled > current + timedelta(minutes=60):
                             continue
-                        next_future_seen = True
-                    if db.execute("SELECT 1 FROM instagram_jobs WHERE account_id=? AND scheduled_at=?", (account_id, _stamp(scheduled))).fetchone():
-                        continue
-                    reel = eligible.pop(0)
+                        reason = self._series_reason(db, entry, settings, current)
+                        if db.execute("SELECT 1 FROM instagram_jobs WHERE account_id=? AND scheduled_at=?", (account_id, _stamp(scheduled))).fetchone():
+                            reason = "Committed slot already has a frozen Instagram job"
+                        if count >= 5:
+                            reason = "Daily five-job cap is already reserved"
+                        if reason:
+                            self._series_state(db, entry["id"], "blocked", reason, current)
+                            continue
+                        if raw_reels is None:
+                            raw_reels = {r["id"]: r for r in self._ranked(db, account_id, raw_editorial=True)}
+                        reel = raw_reels[entry["reel_id"]]
+                        reel = {**reel, "score": 0.0, "reasons": ["Explicit user-directed dated series; no model or performance ranking credit"]}
+                    else:
+                        if automatic and (not is_next or scheduled > current + timedelta(minutes=60)):
+                            continue
+                        if count >= 5 or not eligible:
+                            continue
+                        if db.execute("SELECT 1 FROM instagram_jobs WHERE account_id=? AND scheduled_at=?", (account_id, _stamp(scheduled))).fetchone():
+                            continue
+                        reel = eligible.pop(0)
                     presentation = reel["editorial_presentation"]
                     caption = presentation["caption"]
                     stamp = _stamp(current)
@@ -738,7 +1033,9 @@ class InstagramStore:
                          reel["question"], caption, _stamp(scheduled), day.isoformat(), slot,
                          settings["time_zone"], reel["score"], _json(reel["reasons"]),
                          _json({"editorial_presentation": {k: v for k, v in presentation.items() if k != "caption"},
-                                **({"queue_policy": reel["queue_policy"]} if automatic else {})}), stamp, stamp)).lastrowid
+                                **({"selection": self._series_selection(entry)} if entry else {"queue_policy": reel["queue_policy"]} if automatic else {})}), stamp, stamp)).lastrowid
+                    if entry:
+                        self._series_state(db, entry["id"], "reserved", "Exact job reserved inside its own JIT window", current, job_id=identifier)
                     created.append(identifier)
                     count += 1
         return {"created": len(created), "job_ids": created, "jobs": [self.get_job(i) for i in created],
@@ -776,8 +1073,10 @@ class InstagramStore:
                 recipe_rights = json.loads(version["recipe_json"]).get("rights", {}) if version else {}
                 recipe_rights = recipe_rights if isinstance(recipe_rights, dict) else {}
                 right_status = rights[0] if rights else recipe_rights.get("status", "unverified")
-                reason = None
-                if not version or version["reel_status"] != "approved":
+                reason = self._series_job_reason(db, row, current)
+                if reason:
+                    pass
+                elif not version or version["reel_status"] != "approved":
                     reason = "Reel is no longer approved"
                 elif latest != row["version_id"] or version["sha256"] != row["sha256"]:
                     reason = "Render changed after scheduling; approve and plan the new version explicitly"
